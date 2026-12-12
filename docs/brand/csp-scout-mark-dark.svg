@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="4 2 60 60" role="img" aria-label="CSP Scout"><title>CSP Scout</title>
+  <mask id="m"><rect x="-4" y="-4" width="72" height="72" fill="#fff"/><rect x="21" y="26" width="42" height="12" rx="6"/></mask>
+  <path d="M32 5 54 12V30c0 13.5-9 24-22 29.5C19 54 10 43.5 10 30V12Z" fill="none" stroke="#eef2f7" stroke-width="5" stroke-linejoin="round" mask="url(#m)"/>
+  <rect x="19" y="19.5" width="19" height="6" rx="3" fill="#eef2f7"/>
+  <rect x="24" y="29" width="36" height="6" rx="3" fill="#14b8a6"/>
+  <rect x="21" y="38.5" width="12" height="6" rx="3" fill="#eef2f7"/>
+</svg>
