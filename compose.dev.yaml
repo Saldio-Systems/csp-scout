@@ -1,0 +1,7 @@
+# Dev: only DB + Valkey in containers, reachable from the host.
+# Backend (cargo run) and frontend (npm run dev) run locally.
+services:
+  db:
+    ports: ["127.0.0.1:${PGPORT:-5432}:5432"]
+  valkey:
+    ports: ["127.0.0.1:6379:6379"]

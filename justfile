@@ -1,0 +1,58 @@
+# Task runner: https://just.systems  (Windows: winget install Casey.Just)
+# Override the compose command, e.g.: just compose="podman compose" up
+compose := "docker compose"
+set windows-shell := ["powershell.exe", "-NoLogo", "-NoProfile", "-Command"]
+set dotenv-load
+
+default:
+    @just --list
+
+# Build and start the whole stack (http://localhost:8080)
+up:
+    {{compose}} up -d --build
+
+down:
+    {{compose}} down
+
+logs *svc:
+    {{compose}} logs -f {{svc}}
+
+# Start only DB + Valkey for local development
+dev-deps:
+    {{compose}} -f compose.yaml -f compose.dev.yaml up -d db valkey
+
+# Backend locally against the dev-deps containers (credentials from .env)
+[working-directory: 'backend']
+dev-backend $PGHOST="127.0.0.1" $PGUSER=env("POSTGRES_USER", "cspscout") $PGPASSWORD=env("POSTGRES_PASSWORD", "") $PGDATABASE=env("POSTGRES_DB", "cspscout") $PGSSLMODE="disable" $VALKEY_URL="redis://127.0.0.1:6379":
+    cargo run
+
+[working-directory: 'frontend']
+dev-frontend:
+    npm run dev
+
+test: test-backend test-frontend
+
+# Unit tests; integration tests are in test-db
+[working-directory: 'backend']
+test-backend:
+    cargo test
+
+# Integration tests against the dev-deps containers (PostgreSQL or pgrust, see DB_IMAGE)
+[working-directory: 'backend']
+test-db $PGHOST="127.0.0.1" $PGUSER=env("POSTGRES_USER", "cspscout") $PGPASSWORD=env("POSTGRES_PASSWORD", "") $PGDATABASE=env("POSTGRES_DB", "cspscout") $PGSSLMODE="disable" $VALKEY_URL="redis://127.0.0.1:6379":
+    cargo test -- --include-ignored
+
+[working-directory: 'frontend']
+test-frontend:
+    npm run typecheck
+
+lint: lint-backend
+
+[working-directory: 'backend']
+lint-backend:
+    cargo fmt --check
+    cargo clippy --all-targets -- -D warnings
+
+# Load test PostgreSQL vs. pgrust (5 min each) with Prometheus/Grafana, see README
+loadtest *args:
+    ./scripts/loadtest/run.ps1 {{args}}

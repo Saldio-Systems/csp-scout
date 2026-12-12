@@ -1,0 +1,82 @@
+# Runs with `docker compose up -d` and `podman compose up -d`.
+# Configuration: copy .env.example to .env.
+name: cspscout
+
+services:
+  db:
+    # PostgreSQL by default; set DB_IMAGE for pgrust (drop-in: same env vars, same port).
+    image: ${DB_IMAGE:-docker.io/library/postgres:18-alpine}
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-cspscout}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-cspscout}
+      PGDATA: /var/lib/postgresql/data
+    volumes:
+      - db-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  valkey:
+    image: docker.io/valkey/valkey:9-alpine
+    restart: unless-stopped
+    command: ["valkey-server", "--appendonly", "yes", "--save", ""]
+    volumes:
+      - valkey-data:/data
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  backend:
+    build: ./backend
+    image: ${IMAGE_PREFIX:-localhost/cspscout}-backend:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    # No depends_on: the backend retries DB/Valkey itself, so an external DB works too.
+    environment:
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      LOG_FORMAT: json
+      PGHOST: ${PGHOST:-db}
+      PGPORT: ${PGPORT:-5432}
+      PGUSER: ${POSTGRES_USER:-cspscout}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      PGDATABASE: ${POSTGRES_DB:-cspscout}
+      PGSSLMODE: ${PGSSLMODE:-prefer}
+      VALKEY_URL: ${VALKEY_URL:-redis://valkey:6379}
+      ROOT_PASSWORD: ${ROOT_PASSWORD:-}
+      KEEP_QUERY_STRINGS: ${KEEP_QUERY_STRINGS:-false}
+      RATE_LIMIT_IP: ${RATE_LIMIT_IP:-}
+      RATE_LIMIT_KEY: ${RATE_LIMIT_KEY:-}
+      # Session cookie only over HTTPS (localhost counts as secure). false only for plain HTTP on other hosts.
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+
+  frontend:
+    build: ./frontend
+    image: ${IMAGE_PREFIX:-localhost/cspscout}-frontend:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: ["no-new-privileges:true"]
+
+  envoy:
+    image: docker.io/envoyproxy/envoy:distroless-v1.40-latest
+    restart: unless-stopped
+    command: ["--config-path", "/etc/envoy/envoy.yaml", "--log-level", "warn"]
+    volumes:
+      - ./deploy/envoy/envoy.yaml:/etc/envoy/envoy.yaml:ro,Z
+    ports:
+      - "${HTTP_BIND:-127.0.0.1}:${HTTP_PORT:-8080}:8080"
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  db-data:
+    # Separate volume per engine: PostgreSQL and pgrust data directories are not interchangeable.
+    name: ${DB_VOLUME:-cspscout-db-postgres}
+  valkey-data:

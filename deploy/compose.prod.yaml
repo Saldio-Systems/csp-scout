@@ -1,0 +1,30 @@
+# Production overlay: TLS at Envoy, HTTP only redirects, resource limits.
+#   docker compose -f compose.yaml -f deploy/compose.prod.yaml up -d
+# Certificates: deploy/certs/fullchain.pem and privkey.pem (e.g. from certbot or another ACME client).
+# Envoy reloads them when the files change (SDS file watch), no restart needed.
+services:
+  db:
+    deploy:
+      resources: { limits: { cpus: "2", memory: 2g } }
+  valkey:
+    command: ["valkey-server", "--appendonly", "yes", "--save", "", "--maxmemory", "256mb", "--maxmemory-policy", "volatile-ttl"]
+    deploy:
+      resources: { limits: { cpus: "1", memory: 384m } }
+  backend:
+    environment:
+      COOKIE_SECURE: "true"
+    deploy:
+      resources: { limits: { cpus: "2", memory: 512m } }
+  frontend:
+    deploy:
+      resources: { limits: { cpus: "0.5", memory: 64m } }
+  envoy:
+    volumes:
+      - ./deploy/envoy/envoy.prod.yaml:/etc/envoy/envoy.yaml:ro,Z
+      - ./deploy/envoy/sds.yaml:/etc/envoy/sds.yaml:ro,Z
+      - ./deploy/certs:/etc/envoy/certs:ro,Z
+    ports: !override
+      - "${HTTP_BIND_PUBLIC:-0.0.0.0}:80:8080"
+      - "${HTTP_BIND_PUBLIC:-0.0.0.0}:443:8443"
+    deploy:
+      resources: { limits: { cpus: "1", memory: 256m } }

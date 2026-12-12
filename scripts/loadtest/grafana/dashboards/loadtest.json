@@ -1,0 +1,755 @@
+{
+ "uid": "cspscout-loadtest",
+ "title": "CSPScout Load Test: PostgreSQL vs. pgrust",
+ "schemaVersion": 39,
+ "time": {
+  "from": "now-30m",
+  "to": "now"
+ },
+ "refresh": "10s",
+ "tags": [
+  "loadtest"
+ ],
+ "templating": {
+  "list": [
+   {
+    "name": "engine",
+    "type": "query",
+    "datasource": {
+     "type": "prometheus",
+     "uid": "prometheus"
+    },
+    "query": {
+     "query": "label_values(cspscout_reports_accepted_total, engine)",
+     "refId": "engine"
+    },
+    "regex": "/^(?!idle$).*/",
+    "multi": true,
+    "includeAll": true,
+    "current": {
+     "text": "All",
+     "value": "$__all"
+    },
+    "refresh": 2
+   }
+  ]
+ },
+ "panels": [
+  {
+   "type": "row",
+   "title": "RED (Envoy, je Endpoint)",
+   "gridPos": {
+    "x": 0,
+    "y": 0,
+    "w": 24,
+    "h": 1
+   },
+   "collapsed": false
+  },
+  {
+   "type": "timeseries",
+   "title": "Rate (req/s)",
+   "description": "",
+   "gridPos": {
+    "x": 0,
+    "y": 1,
+    "w": 12,
+    "h": 8
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "reqps",
+     "custom": {
+      "lineWidth": 1,
+      "fillOpacity": 0
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "right",
+     "calcs": [
+      "mean",
+      "max"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum by (engine, envoy_virtual_cluster) (rate(envoy_vhost_vcluster_upstream_rq_completed{engine=~\"$engine\",envoy_virtual_cluster!=\"other\"}[$__rate_interval]))",
+     "legendFormat": "{{engine}} {{envoy_virtual_cluster}}"
+    }
+   ]
+  },
+  {
+   "type": "timeseries",
+   "title": "Errors (% non-2xx)",
+   "description": "",
+   "gridPos": {
+    "x": 12,
+    "y": 1,
+    "w": 12,
+    "h": 8
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "percent",
+     "custom": {
+      "lineWidth": 1,
+      "fillOpacity": 0
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "right",
+     "calcs": [
+      "mean",
+      "max"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "100 * sum by (engine, envoy_virtual_cluster) (rate(envoy_vhost_vcluster_upstream_rq{engine=~\"$engine\",envoy_virtual_cluster!=\"other\",envoy_response_code!~\"2..\"}[$__rate_interval])) / sum by (engine, envoy_virtual_cluster) (rate(envoy_vhost_vcluster_upstream_rq_completed{engine=~\"$engine\",envoy_virtual_cluster!=\"other\"}[$__rate_interval]))",
+     "legendFormat": "{{engine}} {{envoy_virtual_cluster}}"
+    }
+   ]
+  },
+  {
+   "type": "timeseries",
+   "title": "Duration p50",
+   "description": "",
+   "gridPos": {
+    "x": 0,
+    "y": 9,
+    "w": 8,
+    "h": 8
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "ms",
+     "custom": {
+      "lineWidth": 1,
+      "fillOpacity": 0
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "right",
+     "calcs": [
+      "mean",
+      "max"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "histogram_quantile(0.5, sum by (engine, envoy_virtual_cluster, le) (rate(envoy_vhost_vcluster_upstream_rq_time_bucket{engine=~\"$engine\",envoy_virtual_cluster!=\"other\"}[$__rate_interval])))",
+     "legendFormat": "{{engine}} {{envoy_virtual_cluster}}"
+    }
+   ]
+  },
+  {
+   "type": "timeseries",
+   "title": "Duration p95",
+   "description": "",
+   "gridPos": {
+    "x": 8,
+    "y": 9,
+    "w": 8,
+    "h": 8
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "ms",
+     "custom": {
+      "lineWidth": 1,
+      "fillOpacity": 0
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "right",
+     "calcs": [
+      "mean",
+      "max"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "histogram_quantile(0.95, sum by (engine, envoy_virtual_cluster, le) (rate(envoy_vhost_vcluster_upstream_rq_time_bucket{engine=~\"$engine\",envoy_virtual_cluster!=\"other\"}[$__rate_interval])))",
+     "legendFormat": "{{engine}} {{envoy_virtual_cluster}}"
+    }
+   ]
+  },
+  {
+   "type": "timeseries",
+   "title": "Duration p99",
+   "description": "",
+   "gridPos": {
+    "x": 16,
+    "y": 9,
+    "w": 8,
+    "h": 8
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "ms",
+     "custom": {
+      "lineWidth": 1,
+      "fillOpacity": 0
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "right",
+     "calcs": [
+      "mean",
+      "max"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "histogram_quantile(0.99, sum by (engine, envoy_virtual_cluster, le) (rate(envoy_vhost_vcluster_upstream_rq_time_bucket{engine=~\"$engine\",envoy_virtual_cluster!=\"other\"}[$__rate_interval])))",
+     "legendFormat": "{{engine}} {{envoy_virtual_cluster}}"
+    }
+   ]
+  },
+  {
+   "type": "row",
+   "title": "Backend (Ingest-Pipeline)",
+   "gridPos": {
+    "x": 0,
+    "y": 17,
+    "w": 24,
+    "h": 1
+   },
+   "collapsed": false
+  },
+  {
+   "type": "timeseries",
+   "title": "Reports written/s vs. accepted/s",
+   "description": "",
+   "gridPos": {
+    "x": 0,
+    "y": 18,
+    "w": 8,
+    "h": 8
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "lineWidth": 1,
+      "fillOpacity": 0
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "right",
+     "calcs": [
+      "mean",
+      "max"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum by (engine) (rate(cspscout_reports_written_total{engine=~\"$engine\"}[$__rate_interval]))",
+     "legendFormat": "{{engine}} written"
+    },
+    {
+     "refId": "B",
+     "expr": "sum by (engine) (rate(cspscout_reports_accepted_total{engine=~\"$engine\"}[$__rate_interval]))",
+     "legendFormat": "{{engine}} accepted"
+    }
+   ]
+  },
+  {
+   "type": "timeseries",
+   "title": "Queue depth / dropped/s",
+   "description": "",
+   "gridPos": {
+    "x": 8,
+    "y": 18,
+    "w": 8,
+    "h": 8
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "lineWidth": 1,
+      "fillOpacity": 0
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "right",
+     "calcs": [
+      "mean",
+      "max"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "max by (engine) (cspscout_queue_depth{engine=~\"$engine\"})",
+     "legendFormat": "{{engine}} queue"
+    },
+    {
+     "refId": "B",
+     "expr": "sum by (engine) (rate(cspscout_reports_dropped_total{engine=~\"$engine\"}[$__rate_interval]))",
+     "legendFormat": "{{engine}} dropped/s"
+    }
+   ]
+  },
+  {
+   "type": "timeseries",
+   "title": "Flush time per batch",
+   "description": "Counter has whole-second resolution, so this is coarse: use it for trends, not single values.",
+   "gridPos": {
+    "x": 16,
+    "y": 18,
+    "w": 8,
+    "h": 8
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "ms",
+     "custom": {
+      "lineWidth": 1,
+      "fillOpacity": 0
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "right",
+     "calcs": [
+      "mean",
+      "max"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "1000 * sum by (engine) (rate(cspscout_flush_seconds_total{engine=~\"$engine\"}[1m])) / sum by (engine) (rate(cspscout_flushes_total{engine=~\"$engine\"}[1m]))",
+     "legendFormat": "{{engine}}"
+    }
+   ]
+  },
+  {
+   "type": "row",
+   "title": "Container usage (podman)",
+   "gridPos": {
+    "x": 0,
+    "y": 26,
+    "w": 24,
+    "h": 1
+   },
+   "collapsed": false
+  },
+  {
+   "type": "timeseries",
+   "title": "CPU (cores)",
+   "description": "",
+   "gridPos": {
+    "x": 0,
+    "y": 27,
+    "w": 12,
+    "h": 8
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "lineWidth": 1,
+      "fillOpacity": 0
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "right",
+     "calcs": [
+      "mean",
+      "max"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum by (engine, name) (rate(podman_container_cpu_seconds_total{engine=~\"$engine\",name=~\"cspscout-(db|backend|valkey|envoy)-1\"}[$__rate_interval]))",
+     "legendFormat": "{{engine}} {{name}}"
+    }
+   ]
+  },
+  {
+   "type": "timeseries",
+   "title": "Memory",
+   "description": "",
+   "gridPos": {
+    "x": 12,
+    "y": 27,
+    "w": 12,
+    "h": 8
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "bytes",
+     "custom": {
+      "lineWidth": 1,
+      "fillOpacity": 0
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "right",
+     "calcs": [
+      "mean",
+      "max"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "podman_container_mem_usage_bytes{engine=~\"$engine\",name=~\"cspscout-(db|backend|valkey|envoy)-1\"}",
+     "legendFormat": "{{engine}} {{name}}"
+    }
+   ]
+  },
+  {
+   "type": "timeseries",
+   "title": "Disk write (block out)",
+   "description": "",
+   "gridPos": {
+    "x": 0,
+    "y": 35,
+    "w": 12,
+    "h": 8
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "Bps",
+     "custom": {
+      "lineWidth": 1,
+      "fillOpacity": 0
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "right",
+     "calcs": [
+      "mean",
+      "max"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum by (engine, name) (rate(podman_container_block_output_total{engine=~\"$engine\",name=~\"cspscout-(db|backend|valkey|envoy)-1\"}[$__rate_interval]))",
+     "legendFormat": "{{engine}} {{name}}"
+    }
+   ]
+  },
+  {
+   "type": "timeseries",
+   "title": "Network in",
+   "description": "",
+   "gridPos": {
+    "x": 12,
+    "y": 35,
+    "w": 12,
+    "h": 8
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "Bps",
+     "custom": {
+      "lineWidth": 1,
+      "fillOpacity": 0
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "right",
+     "calcs": [
+      "mean",
+      "max"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum by (engine, name) (rate(podman_container_net_input_total{engine=~\"$engine\",name=~\"cspscout-(db|backend|valkey|envoy)-1\"}[$__rate_interval]))",
+     "legendFormat": "{{engine}} {{name}}"
+    }
+   ]
+  },
+  {
+   "type": "row",
+   "title": "Vergleich \u00fcber den gew\u00e4hlten Zeitraum (beide L\u00e4ufe ausw\u00e4hlen)",
+   "gridPos": {
+    "x": 0,
+    "y": 43,
+    "w": 24,
+    "h": 1
+   },
+   "collapsed": false
+  },
+  {
+   "type": "table",
+   "title": "Engine-Vergleich",
+   "gridPos": {
+    "x": 0,
+    "y": 44,
+    "w": 24,
+    "h": 6
+   },
+   "description": "Latenzen, Fehler, CPU pro 1000 Requests: unabh\u00e4ngig von Leerlauf im Zeitraum.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "decimals": 1
+    },
+    "overrides": []
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "histogram_quantile(0.95, sum by (engine, le) (increase(envoy_vhost_vcluster_upstream_rq_time_bucket{engine=~\"$engine\",envoy_virtual_cluster!=\"other\",envoy_virtual_cluster=\"ingest\"}[$__range])))",
+     "instant": true,
+     "format": "table",
+     "legendFormat": "Ingest p95 ms"
+    },
+    {
+     "refId": "B",
+     "expr": "histogram_quantile(0.95, sum by (engine, le) (increase(envoy_vhost_vcluster_upstream_rq_time_bucket{engine=~\"$engine\",envoy_virtual_cluster!=\"other\",envoy_virtual_cluster!=\"ingest\"}[$__range])))",
+     "instant": true,
+     "format": "table",
+     "legendFormat": "Query p95 ms"
+    },
+    {
+     "refId": "C",
+     "expr": "sum by (engine) (increase(envoy_vhost_vcluster_upstream_rq_completed{engine=~\"$engine\",envoy_virtual_cluster!=\"other\"}[$__range]))",
+     "instant": true,
+     "format": "table",
+     "legendFormat": "Requests"
+    },
+    {
+     "refId": "D",
+     "expr": "100 * sum by (engine) (increase(envoy_vhost_vcluster_upstream_rq{engine=~\"$engine\",envoy_virtual_cluster!=\"other\",envoy_response_code!~\"2..\"}[$__range])) / sum by (engine) (increase(envoy_vhost_vcluster_upstream_rq_completed{engine=~\"$engine\",envoy_virtual_cluster!=\"other\"}[$__range]))",
+     "instant": true,
+     "format": "table",
+     "legendFormat": "Errors %"
+    },
+    {
+     "refId": "E",
+     "expr": "sum by (engine) (increase(cspscout_reports_dropped_total{engine=~\"$engine\"}[$__range]))",
+     "instant": true,
+     "format": "table",
+     "legendFormat": "Reports dropped"
+    },
+    {
+     "refId": "F",
+     "expr": "1000 * sum by (engine) (increase(podman_container_cpu_seconds_total{engine=~\"$engine\",name=\"cspscout-db-1\"}[$__range])) / sum by (engine) (increase(envoy_vhost_vcluster_upstream_rq_completed{engine=~\"$engine\",envoy_virtual_cluster!=\"other\"}[$__range]))",
+     "instant": true,
+     "format": "table",
+     "legendFormat": "DB CPU-s / 1000 req"
+    },
+    {
+     "refId": "G",
+     "expr": "1000 * sum by (engine) (increase(podman_container_cpu_seconds_total{engine=~\"$engine\",name=\"cspscout-backend-1\"}[$__range])) / sum by (engine) (increase(envoy_vhost_vcluster_upstream_rq_completed{engine=~\"$engine\",envoy_virtual_cluster!=\"other\"}[$__range]))",
+     "instant": true,
+     "format": "table",
+     "legendFormat": "Backend CPU-s / 1000 req"
+    },
+    {
+     "refId": "H",
+     "expr": "max by (engine) (max_over_time(podman_container_mem_usage_bytes{engine=~\"$engine\",name=\"cspscout-db-1\"}[$__range])) / 2^20",
+     "instant": true,
+     "format": "table",
+     "legendFormat": "DB RAM max MiB"
+    },
+    {
+     "refId": "I",
+     "expr": "sum by (engine) (increase(podman_container_block_output_total{engine=~\"$engine\",name=\"cspscout-db-1\"}[$__range])) / 2^20",
+     "instant": true,
+     "format": "table",
+     "legendFormat": "DB disk write MiB"
+    }
+   ],
+   "transformations": [
+    {
+     "id": "merge"
+    },
+    {
+     "id": "organize",
+     "options": {
+      "excludeByName": {
+       "Time": true
+      },
+      "renameByName": {
+       "Value #A": "Ingest p95 ms",
+       "Value #B": "Query p95 ms",
+       "Value #C": "Requests",
+       "Value #D": "Errors %",
+       "Value #E": "Reports dropped",
+       "Value #F": "DB CPU-s / 1000 req",
+       "Value #G": "Backend CPU-s / 1000 req",
+       "Value #H": "DB RAM max MiB",
+       "Value #I": "DB disk write MiB"
+      }
+     }
+    }
+   ]
+  }
+ ]
+}

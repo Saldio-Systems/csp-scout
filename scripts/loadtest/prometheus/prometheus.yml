@@ -1,0 +1,10 @@
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+
+scrape_configs:
+  # targets.json is rewritten by run.ps1: its `engine` label (postgres | pgrust | idle) tags every series.
+  - job_name: cspscout
+    file_sd_configs:
+      - files: [/etc/prometheus/targets.json]
+        refresh_interval: 5s

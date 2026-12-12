@@ -1,0 +1,60 @@
+# Load test + monitoring overlay. Used by scripts/loadtest/run.ps1:
+#   podman compose -f compose.yaml -f scripts/loadtest/compose.loadtest.yaml up -d
+# Grafana http://127.0.0.1:3000 (anonymous admin, local only), Prometheus http://127.0.0.1:9090
+services:
+  backend:
+    environment:
+      RATE_LIMIT_IP: "100000000" # all load comes from one IP (the k6 container)
+      RATE_LIMIT_KEY: "100000000" # one ingest key for all load
+      COOKIE_SECURE: "false" # k6 talks plain HTTP inside the container network
+
+  envoy:
+    volumes:
+      - ./scripts/loadtest/envoy.yaml:/etc/envoy/envoy.yaml:ro,Z
+
+  prometheus:
+    image: docker.io/prom/prometheus:latest
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=7d
+    volumes:
+      - ./scripts/loadtest/prometheus:/etc/prometheus:ro,Z
+      - prometheus-data:/prometheus
+    ports: ["127.0.0.1:9090:9090"]
+
+  podman-exporter:
+    image: quay.io/navidys/prometheus-podman-exporter:latest
+    user: root
+    command: ["--collector.enhance-metrics", "--collector.container-stats-timeout=3s"]
+    environment:
+      CONTAINER_HOST: unix:///run/podman/podman.sock
+    volumes:
+      - /run/podman/podman.sock:/run/podman/podman.sock
+    security_opt: ["label=disable"]
+
+  grafana:
+    image: docker.io/grafana/grafana:latest
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/loadtest.json
+    volumes:
+      - ./scripts/loadtest/grafana/provisioning:/etc/grafana/provisioning:ro,Z
+      - ./scripts/loadtest/grafana/dashboards:/etc/grafana/dashboards:ro,Z
+    ports: ["127.0.0.1:3000:3000"]
+
+  k6:
+    image: docker.io/grafana/k6:latest
+    profiles: [k6] # only via `compose run k6`
+    environment:
+      BASE: http://envoy:8080
+      ROOT_PASSWORD: ${ROOT_PASSWORD}
+      INGEST_RATE: ${INGEST_RATE:-2000}
+      QUERY_RATE: ${QUERY_RATE:-10}
+      DURATION: ${DURATION:-5m}
+    volumes:
+      - ./scripts/loadtest:/loadtest:Z
+
+volumes:
+  prometheus-data:

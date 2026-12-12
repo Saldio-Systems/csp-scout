@@ -1,0 +1,25 @@
+# env / secrets
+.env
+.env.*
+!.env.example
+
+# rust
+backend/target/
+
+# node / nuxt
+node_modules/
+frontend/.nuxt/
+frontend/.output/
+frontend/.data/
+frontend/dist/
+
+# os / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+# Load test output (scripts/loadtest/run.ps1)
+scripts/loadtest/results/
+scripts/loadtest/prometheus/targets.json
