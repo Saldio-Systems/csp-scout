@@ -8,6 +8,8 @@ Stand: 2026-12-11 · Status: Phasen 0–12 umgesetzt (Abweichungen bei den Tasks
 
 ## 1. Architektur-Entscheide (kurz begründet)
 
+Ausführliche Begründungen, Alternativen und Folgen: ADRs in [docs/adr/](docs/adr/README.md).
+
 | Bereich | Entscheid | Warum |
 |---|---|---|
 | Backend | Rust, **axum** + **tokio** + **sqlx** (Postgres-Treiber), `tower-http` | Schnell, async, sqlx spricht das Postgres-Wire-Protokoll, also laufen PostgreSQL und pgrust mit demselben Code |

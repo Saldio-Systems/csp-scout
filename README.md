@@ -31,6 +31,8 @@ The screenshots show 14 days of generated demo data for `shop.example.com`, `www
 | Database | PostgreSQL 18 (default) or pgrust | – |
 | Cache and realtime | Valkey | – |
 
+Why it is built this way: [Architecture Decision Records](docs/adr/README.md).
+
 ## Quickstart (everything in containers)
 
 ```sh
