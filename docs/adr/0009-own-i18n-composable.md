@@ -20,7 +20,7 @@ We will translate the UI with a small helper in `frontend/app/utils/i18n.ts` and
 ## Consequences
 
 - Positive: no new dependency, nothing to configure, no `eval` under the strict CSP. Adding a language is one more file typed `typeof en` and one entry in `MESSAGES`.
-- Negative: no plural rules, ICU syntax or lazy loading; both languages ship in the bundle. Switching the language reloads the page. Translations of backend error codes repeat backend values such as the 12-character password minimum. Field labels from `/api/fields` are still German in the backend and are overridden by `field.<name>` in the frontend.
+- Negative: no plural rules, ICU syntax or lazy loading; both languages ship in the bundle. Switching the language reloads the page. Translations of backend error codes repeat backend values such as the 12-character password minimum. The backend sends English field labels from `/api/fields` and names the overflow series `other`; the frontend translates both (`field.<name>`, `timeseries.other`), so new fields need a translation too.
 - Follow-ups: switch to `@nuxtjs/i18n` with precompiled messages with a new ADR if we need plurals, many languages or a switch without reload.
 
 ## Alternatives considered

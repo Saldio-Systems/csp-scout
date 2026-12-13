@@ -12,7 +12,7 @@ const { data, error, loading } = usePanel(() =>
 defineExpose({ data })
 
 // The backend's fixed name for the series that sums all groups beyond `top`.
-const OTHER = 'andere'
+const OTHER = 'other'
 const seriesName = (n: string) => (n === OTHER ? t('timeseries.other') : n)
 
 const option = computed<EChartsOption>(() => {
