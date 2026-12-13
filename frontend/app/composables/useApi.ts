@@ -2,12 +2,14 @@ import type { FetchError } from 'ofetch'
 
 /** Messages from the backend come as { error, message }. */
 export function errorMessage(e: unknown): string {
-  const err = e as FetchError<{ message?: string }>
+  const err = e as FetchError<{ error?: string; message?: string }>
+  // Known error codes get a translated text; others show the backend's English message.
+  if (err?.data?.error && has(`apiError.${err.data.error}`)) return t(`apiError.${err.data.error}`)
   if (err?.data?.message) return err.data.message
-  if (err?.statusCode === 429) return 'Zu viele Anfragen. Bitte kurz warten'
-  if (err?.statusCode && err.statusCode >= 500) return 'Serverfehler. Bitte später erneut versuchen'
-  if (err?.statusCode === undefined) return 'Server nicht erreichbar'
-  return err?.message ?? 'Unbekannter Fehler'
+  if (err?.statusCode === 429) return t('apiError.rate_limited')
+  if (err?.statusCode && err.statusCode >= 500) return t('apiError.server')
+  if (err?.statusCode === undefined) return t('apiError.unreachable')
+  return err?.message ?? t('apiError.unknown')
 }
 
 type Opts = { method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; body?: unknown; query?: Record<string, unknown> }

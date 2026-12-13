@@ -8,7 +8,7 @@ export default defineNuxtConfig({
   app: {
     head: {
       title: 'CSPScout',
-      htmlAttrs: { lang: 'de' },
+      htmlAttrs: { lang: 'en' },
       meta: [{ name: 'referrer', content: 'no-referrer' }],
       link: [
         { rel: 'icon', href: '/favicon.ico', sizes: '32x32' },

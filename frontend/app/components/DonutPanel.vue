@@ -18,6 +18,6 @@ const option = computed<EChartsOption>(() => ({
 
 <template>
   <Panel :title="title" :hint="hint" :loading="loading" :error="error" :empty="!data?.length">
-    <ChartBase :option="option" height="180px" :label="`${title}: Anteile`" @click="(p) => addCond({ field, op: 'in', value: [p.data.raw] })" />
+    <ChartBase :option="option" height="180px" :label="t('chart.shares', { title })" @click="(p) => addCond({ field, op: 'in', value: [p.data.raw] })" />
   </Panel>
 </template>

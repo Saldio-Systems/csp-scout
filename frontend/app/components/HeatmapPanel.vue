@@ -9,7 +9,7 @@ const { data, error, loading } = usePanel(() => {
   const from = new Date(to.getTime() - 7 * 86400_000)
   return api<TimeSeries>('/api/query/timeseries', { body: { ...body.value, from: from.toISOString(), group_by: null, step: 3600 } })
 })
-const DAYS = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So']
+const DAYS = t('heatmap.days').split(',')
 const cells = computed(() => {
   const grid = new Map<string, number>()
   const d = data.value
@@ -22,7 +22,7 @@ const cells = computed(() => {
   return [...grid].map(([k, v]) => [...k.split(':').map(Number), v])
 })
 const option = computed<EChartsOption>(() => ({
-  tooltip: { formatter: (p: any) => `${DAYS[p.value[1]]} ${p.value[0]}–${p.value[0] + 1} Uhr: <b>${num(p.value[2])}</b>` },
+  tooltip: { formatter: (p: any) => `${t('heatmap.slot', { day: DAYS[p.value[1]]!, from: p.value[0], to: p.value[0] + 1 })}: <b>${num(p.value[2])}</b>` },
   grid: { left: 8, right: 8, top: 4, bottom: 40, containLabel: true },
   xAxis: { type: 'category', data: [...Array(24).keys()].map(String), splitArea: { show: false }, axisLabel: { interval: 2 } },
   yAxis: { type: 'category', data: DAYS, inverse: true, splitLine: { show: false } },
@@ -36,7 +36,7 @@ const option = computed<EChartsOption>(() => ({
 </script>
 
 <template>
-  <Panel title="Wochenmuster" hint="Reports je Wochentag und Stunde der letzten 7 Tage (lokale Zeit)" :loading="loading" :error="error" :empty="!!data && !cells.some((c) => c[2]! > 0)">
-    <ChartBase :option="option" height="240px" label="Heatmap: Reports je Wochentag und Stunde" />
+  <Panel :title="t('heatmap.title')" :hint="t('heatmap.hint')" :loading="loading" :error="error" :empty="!!data && !cells.some((c) => c[2]! > 0)">
+    <ChartBase :option="option" height="240px" :label="t('heatmap.label')" />
   </Panel>
 </template>

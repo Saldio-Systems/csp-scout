@@ -22,13 +22,13 @@ const facetsLoading = ref(false)
 const fieldName = computed(() => (field.value ? field.value.name : tagKey.value ? `tag.${tagKey.value}` : ''))
 const isPick = computed(() => field.value?.pick ?? !!tagKey.value)
 const opsFor = computed<{ value: Op; label: string }[]>(() => {
-  if (field.value?.kind === 'bool') return [{ value: 'eq', label: 'ist' }]
+  if (field.value?.kind === 'bool') return [{ value: 'eq', label: OP_LABEL.eq }]
   const pick = isPick.value
   return [
-    ...(pick ? [{ value: 'in' as Op, label: 'ist' }, { value: 'not_in' as Op, label: 'ist nicht' }] : [{ value: 'eq' as Op, label: 'ist' }]),
-    { value: 'contains', label: 'enthält' },
-    { value: 'starts_with', label: 'beginnt mit' },
-    ...(field.value?.kind === 'text' || !field.value ? [{ value: 'exists' as Op, label: 'vorhanden' }] : []),
+    ...(pick ? [{ value: 'in' as Op, label: OP_LABEL.in }, { value: 'not_in' as Op, label: OP_LABEL.not_in }] : [{ value: 'eq' as Op, label: OP_LABEL.eq }]),
+    { value: 'contains', label: OP_LABEL.contains },
+    { value: 'starts_with', label: OP_LABEL.starts_with },
+    ...(field.value?.kind === 'text' || !field.value ? [{ value: 'exists' as Op, label: OP_LABEL.exists }] : []),
   ]
 })
 const usesPickList = computed(() => isPick.value && (op.value === 'in' || op.value === 'not_in'))
@@ -36,12 +36,12 @@ const usesPickList = computed(() => isPick.value && (op.value === 'in' || op.val
 const fieldItems = computed(() => {
   const items = fields.value
     .filter((f) => f.name !== 'is_noise' || props.hideNoiseToggle)
-    .map((f) => ({ label: f.label, value: f.name }))
+    .map((f) => ({ label: fieldLabel(f.name), value: f.name }))
   const q = search.value.trim().toLowerCase()
   const tag = q.startsWith('tag.') ? q.slice(4).replace(/[^a-z0-9_.-]/g, '') : ''
   return [
     { id: 'fields', items },
-    { id: 'tags', label: 'Sender-Tags (report-uri ?key=value)', items: [{ label: tag ? `Tag „${tag}“` : 'Tag… (z. B. tag.team tippen)', value: tag ? `tag.${tag}` : '', disabled: !tag }] },
+    { id: 'tags', label: t('filter.tags'), items: [{ label: tag ? t('filter.tag', { tag }) : t('filter.tagHint'), value: tag ? `tag.${tag}` : '', disabled: !tag }] },
   ]
 })
 
@@ -151,21 +151,21 @@ const maxCount = computed(() => Math.max(1, ...facets.value.map((f) => f.count))
       v-for="(c, i) in state.conds" :key="i" color="primary" variant="subtle" size="lg"
       class="max-w-full cursor-pointer gap-1 pr-1"
     >
-      <button type="button" class="flex min-w-0 items-center gap-1 text-left" :aria-label="`Filter bearbeiten: ${chipText(c).field}`" @click="edit(i)">
+      <button type="button" class="flex min-w-0 items-center gap-1 text-left" :aria-label="t('filter.edit', { field: chipText(c).field })" @click="edit(i)">
         <span class="font-medium">{{ chipText(c).field }}</span>
         <span class="text-muted">{{ chipText(c).op }}</span>
         <span class="truncate">{{ chipText(c).value }}</span>
       </button>
-      <UButton icon="i-lucide-x" size="xs" color="primary" variant="link" :aria-label="`Filter entfernen: ${chipText(c).field}`" @click="remove(i)" />
+      <UButton icon="i-lucide-x" size="xs" color="primary" variant="link" :aria-label="t('filter.remove', { field: chipText(c).field })" @click="remove(i)" />
     </UBadge>
 
     <UPopover v-model:open="open" :content="{ align: 'start' }" @update:open="(o: boolean) => o && editing === null && reset()">
-      <UButton icon="i-lucide-plus" label="Filter" color="neutral" variant="ghost" size="sm" />
+      <UButton icon="i-lucide-plus" :label="t('filter.add')" color="neutral" variant="ghost" size="sm" />
       <template #content>
         <div class="w-[22rem] max-w-[90vw]">
           <!-- Step 1: field -->
           <UCommandPalette
-            v-if="!fieldName" v-model:search-term="search" :groups="fieldItems" placeholder="Feld wählen…"
+            v-if="!fieldName" v-model:search-term="search" :groups="fieldItems" :placeholder="t('filter.chooseField')"
             class="h-80" @update:model-value="(item: any) => chooseField(item?.value)"
           />
           <!-- Step 2+3: operator and value -->
@@ -175,12 +175,12 @@ const maxCount = computed(() => Math.max(1, ...facets.value.map((f) => f.count))
               <USelect v-if="opsFor.length > 1" v-model="op" :items="opsFor" size="sm" class="w-36" />
             </div>
 
-            <USwitch v-if="field?.kind === 'bool'" v-model="boolValue" :label="boolValue ? 'ja' : 'nein'" />
+            <USwitch v-if="field?.kind === 'bool'" v-model="boolValue" :label="boolValue ? t('common.yes') : t('common.no')" />
 
             <template v-else-if="usesPickList">
-              <UInput v-model="search" icon="i-lucide-search" placeholder="Werte durchsuchen…" size="sm" spellcheck="false" class="w-full" autofocus />
+              <UInput v-model="search" icon="i-lucide-search" :placeholder="t('filter.searchValues')" size="sm" spellcheck="false" class="w-full" autofocus />
               <div class="max-h-72 overflow-y-auto" role="listbox" aria-multiselectable="true" :aria-busy="facetsLoading">
-                <p v-if="!facetsLoading && !facets.length" class="py-6 text-center text-sm text-muted">Keine Werte im Zeitraum</p>
+                <p v-if="!facetsLoading && !facets.length" class="py-6 text-center text-sm text-muted">{{ t('filter.noValues') }}</p>
                 <button
                   v-for="f in facets" :key="f.value" type="button" role="option" :aria-selected="picked.includes(f.value)"
                   class="relative flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm hover:bg-elevated"
@@ -192,28 +192,28 @@ const maxCount = computed(() => Math.max(1, ...facets.value.map((f) => f.count))
                   <span class="relative tabular text-xs text-muted">{{ short(f.count) }}</span>
                 </button>
               </div>
-              <p v-if="picked.length" class="text-xs text-muted">{{ picked.length }} ausgewählt</p>
+              <p v-if="picked.length" class="text-xs text-muted">{{ t('filter.selected', { n: picked.length }) }}</p>
             </template>
 
             <UInput
-              v-else-if="op !== 'exists'" v-model="text" :placeholder="op === 'contains' ? 'Teiltext…' : 'Wert…'" size="sm"
+              v-else-if="op !== 'exists'" v-model="text" :placeholder="op === 'contains' ? t('filter.partialText') : t('filter.value')" size="sm"
               class="w-full" autofocus @keydown.enter="canApply && apply()"
             />
 
             <div class="flex justify-end gap-2">
-              <UButton label="Abbrechen" color="neutral" variant="ghost" size="sm" @click="open = false" />
-              <UButton :label="editing === null ? 'Hinzufügen' : 'Übernehmen'" size="sm" :disabled="!canApply" @click="apply" />
+              <UButton :label="t('common.cancel')" color="neutral" variant="ghost" size="sm" @click="open = false" />
+              <UButton :label="editing === null ? t('common.add') : t('common.apply')" size="sm" :disabled="!canApply" @click="apply" />
             </div>
           </div>
         </div>
       </template>
     </UPopover>
 
-    <UButton v-if="state.conds.length" label="Alle entfernen" color="neutral" variant="link" size="sm" @click="state.conds = []" />
+    <UButton v-if="state.conds.length" :label="t('filter.removeAll')" color="neutral" variant="link" size="sm" @click="state.conds = []" />
 
     <div v-if="!hideNoiseToggle" class="ml-auto flex items-center">
-      <USwitch v-model="state.noise" label="Rauschen zeigen" size="sm" :ui="{ label: 'text-muted' }" />
-      <UTooltip text="Rauschen: Browser-Erweiterungen und eingetragene Noise-Hosts. Standardmässig ausgeblendet.">
+      <USwitch v-model="state.noise" :label="t('filter.showNoise')" size="sm" :ui="{ label: 'text-muted' }" />
+      <UTooltip :text="t('filter.noiseHint')">
         <UIcon name="i-lucide-info" class="ml-1 size-3.5 text-dimmed" />
       </UTooltip>
     </div>

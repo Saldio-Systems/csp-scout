@@ -103,8 +103,10 @@ pub async fn create_project(
         && !slug.starts_with('-');
     let name = b.name.trim();
     if !slug_ok || name.is_empty() || name.len() > 120 {
-        return Err(ApiError::bad_request(
-            "Slug: a–z, 0–9, Bindestrich (max. 63). Name: 1–120 Zeichen",
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_project",
+            "slug: a-z, 0-9, hyphen (max. 63); name: 1 to 120 characters",
         ));
     }
     let hosts = check_hosts(&b.allowed_hosts)?;

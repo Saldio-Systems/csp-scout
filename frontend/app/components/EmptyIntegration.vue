@@ -10,17 +10,17 @@ const key = computed(() => keys.value.find((k) => k.project_id === state.value.p
     <div class="flex items-start gap-4">
       <div class="rounded-lg bg-primary/10 p-2.5"><UIcon name="i-lucide-radar" class="size-6 text-primary" /></div>
       <div>
-        <h2 class="text-lg font-semibold text-highlighted">Noch keine Reports in diesem Projekt</h2>
+        <h2 class="text-lg font-semibold text-highlighted">{{ t('empty.title') }}</h2>
         <p class="mt-1 text-sm text-muted">
-          Senden Sie die CSP-Reports Ihrer Website an CSPScout. Sobald der erste Report eintrifft, erscheint er hier live.
+          {{ t('empty.text') }}
         </p>
       </div>
     </div>
     <CspSnippet v-if="can('admin') && key" :ingest-key="key" />
     <UAlert
       v-else color="neutral" variant="subtle" icon="i-lucide-key-round"
-      title="Report-Endpunkt"
-      description="Ein Admin findet den Endpunkt mit dem Ingest-Key unter Einstellungen → Projekte."
+      :title="t('snippet.endpoint')"
+      :description="t('empty.adminHint')"
     />
   </div>
 </template>

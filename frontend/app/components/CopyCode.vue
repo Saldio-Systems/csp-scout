@@ -13,7 +13,7 @@ async function copy() {
     <pre class="mono overflow-x-auto p-3 pr-12 text-xs whitespace-pre-wrap" :aria-label="label">{{ code }}</pre>
     <UButton
       :icon="copied ? 'i-lucide-copy-check' : 'i-lucide-copy'" size="xs" color="neutral" variant="ghost"
-      class="absolute top-1.5 right-1.5" :aria-label="copied ? 'Kopiert' : 'Kopieren'" @click="copy"
+      class="absolute top-1.5 right-1.5" :aria-label="copied ? t('common.copied') : t('common.copy')" @click="copy"
     />
   </div>
 </template>

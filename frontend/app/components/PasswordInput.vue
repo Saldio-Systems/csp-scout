@@ -15,12 +15,12 @@ const onKey = (e: KeyboardEvent) => (caps.value = e.getModifierState?.('CapsLock
       <template #trailing>
         <UButton
           :icon="show ? 'i-lucide-eye-off' : 'i-lucide-eye'" color="neutral" variant="link" size="sm"
-          :aria-label="show ? 'Passwort verbergen' : 'Passwort anzeigen'" :aria-pressed="show" @click="show = !show"
+          :aria-label="show ? t('password.hide') : t('password.show')" :aria-pressed="show" @click="show = !show"
         />
       </template>
     </UInput>
     <p v-if="caps" class="mt-1 flex items-center gap-1 text-xs text-warning" role="status">
-      <UIcon name="i-lucide-arrow-big-up" class="size-3.5" /> Feststelltaste ist aktiv
+      <UIcon name="i-lucide-arrow-big-up" class="size-3.5" /> {{ t('password.capsLock') }}
     </p>
   </div>
 </template>

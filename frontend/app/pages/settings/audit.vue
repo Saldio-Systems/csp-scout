@@ -22,12 +22,12 @@ async function load() {
 }
 onMounted(load)
 const columns: TableColumn<Entry>[] = [
-  { accessorKey: 'at', header: 'Zeit', cell: ({ row }) => h('span', { class: 'tabular whitespace-nowrap text-muted' }, dateTime(row.original.at)) },
-  { accessorKey: 'actor', header: 'Wer', cell: ({ row }) => row.original.actor ?? 'System' },
-  { accessorKey: 'action', header: 'Aktion', cell: ({ row }) => h('code', { class: 'mono' }, row.original.action) },
-  { accessorKey: 'target', header: 'Ziel', cell: ({ row }) => h('span', { class: 'mono' }, row.original.target ?? '') },
+  { accessorKey: 'at', header: t('explorer.time'), cell: ({ row }) => h('span', { class: 'tabular whitespace-nowrap text-muted' }, dateTime(row.original.at)) },
+  { accessorKey: 'actor', header: t('audit.actor'), cell: ({ row }) => row.original.actor ?? t('audit.system') },
+  { accessorKey: 'action', header: t('audit.action'), cell: ({ row }) => h('code', { class: 'mono' }, row.original.action) },
+  { accessorKey: 'target', header: t('audit.target'), cell: ({ row }) => h('span', { class: 'mono' }, row.original.target ?? '') },
   {
-    accessorKey: 'details', header: 'Details',
+    accessorKey: 'details', header: t('audit.details'),
     cell: ({ row }) => h('span', { class: 'mono block max-w-80 truncate text-xs text-muted', title: JSON.stringify(row.original.details) }, JSON.stringify(row.original.details)),
   },
 ]
@@ -36,11 +36,11 @@ const columns: TableColumn<Entry>[] = [
 <template>
   <div class="space-y-4">
     <div>
-      <h2 class="text-lg font-semibold">Audit-Log</h2>
-      <p class="text-sm text-muted">Anmeldungen, Änderungen an Benutzern, Projekten, Keys, Einstellungen und Issue-Status.</p>
+      <h2 class="text-lg font-semibold">{{ t('nav.auditLog') }}</h2>
+      <p class="text-sm text-muted">{{ t('audit.intro') }}</p>
     </div>
     <UAlert v-if="error" color="error" variant="subtle" :title="error" />
     <UTable :data="items" :columns="columns" :loading="loading && !items.length" class="rounded-lg border border-default" />
-    <div class="flex justify-center"><UButton v-if="more" label="Ältere laden" color="neutral" variant="ghost" :loading="loading" @click="load" /></div>
+    <div class="flex justify-center"><UButton v-if="more" :label="t('audit.loadOlder')" color="neutral" variant="ghost" :loading="loading" @click="load" /></div>
   </div>
 </template>

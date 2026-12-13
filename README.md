@@ -6,7 +6,7 @@
 
 CSP Scout collects, stores and analyzes Content Security Policy reports. It is self-hosted, privacy-friendly and live: you see which scripts, hosts and inline code your policy blocks, spot injected code such as card skimmers or XSS probes as soon as it appears, and triage what needs fixing. Roadmap and status: [PLAN.md](PLAN.md).
 
-> The user interface is currently in German. UI labels are given in English below, with the German label in parentheses where you need to find them.
+The user interface is available in English and German. It starts in your browser's language (English otherwise); change it in the user menu at the bottom of the sidebar.
 
 ![Dashboard: KPIs, violations over time with anomaly markers, blocked hosts and newly seen hosts](docs/screenshots/dashboard.png)
 
@@ -104,7 +104,7 @@ On first start the backend creates the user `root` (admin). The password is `ROO
 docker compose logs backend | grep -i password
 ```
 
-It must be changed on first login. An admin creates further users under *Settings → Users* (*Einstellungen → Benutzer*); each gets a one-time initial password.
+It must be changed on first login. An admin creates further users under *Settings → Users*; each gets a one-time initial password.
 
 | Role | May |
 |---|---|
@@ -137,7 +137,7 @@ report-uri https://cspscout.example.org/r/<key>?env=prod&release=1.4.2&team=shop
 
 ## The UI monitors itself
 
-The UI is served with a strict CSP: `script-src 'self'` plus hashes of the few inline scripts, computed at build time. It reports violations to the built-in project **CSPScout UI** (key `cspscout-ui-reports`). To turn this off, revoke that key under *Settings → Projects* (*Einstellungen → Projekte*).
+The UI is served with a strict CSP: `script-src 'self'` plus hashes of the few inline scripts, computed at build time. It reports violations to the built-in project **CSPScout UI** (key `cspscout-ui-reports`). To turn this off, revoke that key under *Settings → Projects*.
 
 ## Production
 
@@ -154,7 +154,7 @@ Throughput: reports are written by `INGEST_WRITERS` parallel writers (default 4,
 
 ### Retention
 
-Configurable under *Settings → General* (*Einstellungen → Allgemein*). Defaults: raw data 30 days, hourly rollups 13 months. Minute rollups are kept for 8 days. Deletion runs hourly in small steps under an advisory lock, so several backend instances are fine.
+Configurable under *Settings → General*. Defaults: raw data 30 days, hourly rollups 13 months. Minute rollups are kept for 8 days. Deletion runs hourly in small steps under an advisory lock, so several backend instances are fine.
 
 ### Backup and restore
 

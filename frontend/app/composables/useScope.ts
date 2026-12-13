@@ -1,13 +1,13 @@
 import type { Cond, Filter } from '~/utils/types'
 
 export const RANGES = [
-  { value: '15m', label: 'Letzte 15 Minuten', short: '15 Min', secs: 900 },
-  { value: '1h', label: 'Letzte Stunde', short: '1 Std', secs: 3600 },
-  { value: '6h', label: 'Letzte 6 Stunden', short: '6 Std', secs: 6 * 3600 },
-  { value: '24h', label: 'Letzte 24 Stunden', short: '24 Std', secs: 86400 },
-  { value: '7d', label: 'Letzte 7 Tage', short: '7 Tage', secs: 7 * 86400 },
-  { value: '30d', label: 'Letzte 30 Tage', short: '30 Tage', secs: 30 * 86400 },
-  { value: '90d', label: 'Letzte 90 Tage', short: '90 Tage', secs: 90 * 86400 },
+  { value: '15m', label: t('range.last15m'), short: t('range.minutes', { n: 15 }), secs: 900 },
+  { value: '1h', label: t('range.last1h'), short: t('range.hours', { n: 1 }), secs: 3600 },
+  { value: '6h', label: t('range.lastHours', { n: 6 }), short: t('range.hours', { n: 6 }), secs: 6 * 3600 },
+  { value: '24h', label: t('range.lastHours', { n: 24 }), short: t('range.hours', { n: 24 }), secs: 86400 },
+  { value: '7d', label: t('range.lastDays', { n: 7 }), short: t('range.days', { n: 7 }), secs: 7 * 86400 },
+  { value: '30d', label: t('range.lastDays', { n: 30 }), short: t('range.days', { n: 30 }), secs: 30 * 86400 },
+  { value: '90d', label: t('range.lastDays', { n: 90 }), short: t('range.days', { n: 90 }), secs: 90 * 86400 },
 ] as const
 
 export interface ScopeState {

@@ -2,7 +2,7 @@
 import type { Me } from '~/utils/types'
 
 definePageMeta({ layout: 'auth' })
-useHead({ title: 'Anmelden · CSPScout' })
+useHead({ title: `${t('login.submit')} · CSPScout` })
 const route = useRoute()
 const username = ref('')
 const password = ref('')
@@ -29,16 +29,16 @@ async function submit() {
   <UCard :ui="{ body: 'p-6' }">
     <form class="space-y-4" @submit.prevent="submit">
       <UAlert v-if="error" color="error" variant="subtle" icon="i-lucide-circle-alert" :title="error" role="alert" />
-      <UFormField label="Benutzername" name="username">
+      <UFormField :label="t('login.username')" name="username">
         <UInput v-model="username" autocomplete="username" autofocus class="w-full" autocapitalize="none" spellcheck="false" />
       </UFormField>
-      <UFormField label="Passwort" name="password">
+      <UFormField :label="t('login.password')" name="password">
         <PasswordInput v-model="password" autocomplete="current-password" />
       </UFormField>
-      <UButton type="submit" label="Anmelden" block :loading="loading" :disabled="!username || !password" />
+      <UButton type="submit" :label="t('login.submit')" block :loading="loading" :disabled="!username || !password" />
     </form>
   </UCard>
   <p class="mt-6 text-center text-xs text-muted">
-    Erste Anmeldung: Benutzer <code class="mono">root</code>, Passwort aus <code class="mono">ROOT_PASSWORD</code> oder dem Backend-Log.
+    {{ t('login.firstLogin') }} <code class="mono">root</code>, {{ t('login.passwordFrom') }} <code class="mono">ROOT_PASSWORD</code> {{ t('login.orBackendLog') }}
   </p>
 </template>

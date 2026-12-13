@@ -22,3 +22,4 @@ An ADR records one architecture decision: the context that forced it, what we de
 | [0006](0006-privacy-by-default-for-report-data.md) | Privacy by default: no raw IPs, stripped URLs | Accepted |
 | [0007](0007-forward-only-embedded-sql-migrations.md) | Forward-only SQL migrations embedded in the binary | Accepted |
 | [0008](0008-hand-written-frontend-api-types.md) | Hand-written frontend API types instead of a generated client | Accepted |
+| [0009](0009-own-i18n-composable.md) | Own small i18n helper instead of @nuxtjs/i18n | Accepted |

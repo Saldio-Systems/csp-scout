@@ -91,18 +91,24 @@ async fn verify_password(password: String, hash: Option<String>) -> bool {
 /// At least 12 characters and a zxcvbn score of 3 (≥ 10^10 guesses).
 pub fn check_password_policy(password: &str, username: &str) -> ApiResult<()> {
     if password.chars().count() < MIN_PASSWORD {
-        return Err(ApiError::bad_request(format!(
-            "Passwort braucht mindestens {MIN_PASSWORD} Zeichen"
-        )));
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "password_too_short",
+            format!("password needs at least {MIN_PASSWORD} characters"),
+        ));
     }
     if password.len() > 256 {
-        return Err(ApiError::bad_request(
-            "Passwort ist zu lang (max. 256 Bytes)",
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "password_too_long",
+            "password is too long (max. 256 bytes)",
         ));
     }
     if (zxcvbn::zxcvbn(password, &[username, "cspscout"]).score() as u8) < 3 {
-        return Err(ApiError::bad_request(
-            "Passwort ist zu leicht zu erraten. Länger oder weniger vorhersehbar wählen",
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "password_too_weak",
+            "password is too easy to guess, choose a longer or less predictable one",
         ));
     }
     Ok(())
@@ -341,14 +347,14 @@ pub async fn login(
         ApiError::new(
             StatusCode::UNAUTHORIZED,
             "invalid_credentials",
-            "Benutzername oder Passwort falsch",
+            "wrong username or password",
         )
     };
     if login_locked(&s, &keys).await {
         return Err(ApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
             "too_many_attempts",
-            "Zu viele Fehlversuche. Bitte kurz warten",
+            "too many failed attempts, please wait",
         ));
     }
     let user: Option<(i64, String, String, bool)> = sqlx::query_as(
@@ -446,8 +452,8 @@ pub async fn change_password(
     if !verify_password(body.current, Some(hash)).await {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
-            "invalid_credentials",
-            "Aktuelles Passwort falsch",
+            "wrong_password",
+            "current password is wrong",
         ));
     }
     check_password_policy(&body.new, &auth.username)?;
@@ -518,8 +524,10 @@ pub async fn create_user(
     auth.require(Role::Admin)?;
     let username = body.username.trim().to_lowercase();
     if !valid_username(&username) {
-        return Err(ApiError::bad_request(
-            "Benutzername: 1–64 Zeichen, a–z, 0–9, Punkt, Unterstrich, Bindestrich",
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_username",
+            "username: 1 to 64 characters of a-z, 0-9, dot, underscore, hyphen",
         ));
     }
     let temp = ingest::random_token(16);
@@ -561,8 +569,10 @@ pub async fn update_user(
     if id == auth.user_id
         && (body.disabled == Some(true) || body.role.is_some_and(|r| r != Role::Admin))
     {
-        return Err(ApiError::bad_request(
-            "Eigenes Konto kann nicht deaktiviert oder herabgestuft werden",
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "own_account",
+            "you cannot disable or demote your own account",
         ));
     }
     let mut tx = s.db.begin().await?;
@@ -599,8 +609,10 @@ pub async fn update_user(
     .fetch_one(&mut *tx)
     .await?;
     if admins == 0 {
-        return Err(ApiError::bad_request(
-            "Es muss mindestens ein aktiver Admin bleiben",
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "last_admin",
+            "at least one active admin must remain",
         ));
     }
     tx.commit().await?;
