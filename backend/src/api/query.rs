@@ -565,16 +565,26 @@ async fn kpi(s: &AppState, scope: &Scope) -> ApiResult<Kpi> {
         document_hosts: row.get(3),
         ..Kpi::default()
     };
-    // Spread: distinct visitors and issues need the raw reports.
-    let row = base(
-        "count(DISTINCT reporter)::bigint, count(DISTINCT issue_id)::bigint",
-        Source::Reports,
-        scope,
-    )?
-    .build()
-    .fetch_one(&s.db)
-    .await?;
-    (k.reporters, k.issues) = (row.get(0), row.get(1));
+    // Spread: estimates from Valkey; a filtered selection needs the raw reports.
+    let estimate = if scope.filter.fields()?.is_empty() {
+        crate::spread::count(&s.valkey, scope.project, scope.from, scope.to).await
+    } else {
+        None
+    };
+    (k.reporters, k.issues) = match estimate {
+        Some(v) => v,
+        None => {
+            let row = base(
+                "count(DISTINCT reporter)::bigint, count(DISTINCT issue_id)::bigint",
+                Source::Reports,
+                scope,
+            )?
+            .build()
+            .fetch_one(&s.db)
+            .await?;
+            (row.get(0), row.get(1))
+        }
+    };
     // Noise share ignores the filter on purpose: it describes the data, not the selection.
     let unfiltered = Scope {
         filter: Filter::default(),

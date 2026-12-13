@@ -15,8 +15,20 @@ pub async fn connect() -> PgPool {
         async move { PgConnection::connect_with(opts).await?.close().await }
     })
     .await;
+    // API pool: a runaway dashboard query is cancelled instead of eating the database's CPU.
     let pool = PgPoolOptions::new()
         .acquire_timeout(Duration::from_secs(5))
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                if let Err(e) = sqlx::query("SET statement_timeout = '30s'")
+                    .execute(conn)
+                    .await
+                {
+                    tracing::warn!(error = %e, "statement_timeout not supported, queries run unbounded");
+                }
+                Ok(())
+            })
+        })
         .connect_lazy_with(opts);
     // Advisory lock inside sqlx: several instances starting at once migrate only once.
     MIGRATOR
@@ -25,6 +37,15 @@ pub async fn connect() -> PgPool {
         .expect("database migration failed");
     tracing::info!("database ready, migrations applied");
     pool
+}
+
+/// Own pool for the ingest writers (one connection each): dashboard queries holding every API connection
+/// must never stall the write path (that filled the queue under load).
+pub fn writer_pool(writers: u32) -> PgPool {
+    PgPoolOptions::new()
+        .max_connections(writers)
+        .acquire_timeout(Duration::from_secs(5))
+        .connect_lazy_with(PgConnectOptions::new())
 }
 
 /// Key for the reporter HMAC, created once and shared by all instances.

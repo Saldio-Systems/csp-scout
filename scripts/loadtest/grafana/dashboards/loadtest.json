@@ -392,7 +392,7 @@
   {
    "type": "timeseries",
    "title": "Flush time per batch",
-   "description": "Counter has whole-second resolution, so this is coarse: use it for trends, not single values.",
+   "description": "Average time of one write transaction (up to 1000 reports). Rising = the database is busy.",
    "gridPos": {
     "x": 16,
     "y": 18,
@@ -437,10 +437,329 @@
   },
   {
    "type": "row",
-   "title": "Container usage (podman)",
+   "title": "Datenbank (Lesen vs. Schreiben)",
+   "collapsed": false,
    "gridPos": {
     "x": 0,
     "y": 26,
+    "w": 24,
+    "h": 1
+   },
+   "panels": []
+  },
+  {
+   "type": "timeseries",
+   "title": "Dashboard queries p95",
+   "description": "Read side: latency of the dashboard API calls, which are almost all database time. Log scale.",
+   "gridPos": {
+    "x": 0,
+    "y": 27,
+    "w": 8,
+    "h": 8
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "ms",
+     "custom": {
+      "lineWidth": 1,
+      "fillOpacity": 0,
+      "scaleDistribution": {
+       "type": "log",
+       "log": 10
+      }
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "right",
+     "calcs": [
+      "mean",
+      "max"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "histogram_quantile(0.95, sum by (engine, envoy_virtual_cluster, le) (rate(envoy_vhost_vcluster_upstream_rq_time_bucket{engine=~\"$engine\",envoy_virtual_cluster=~\"kpis|timeseries|topn|reports\"}[$__rate_interval])))",
+     "legendFormat": "{{engine}} {{envoy_virtual_cluster}}"
+    }
+   ]
+  },
+  {
+   "type": "timeseries",
+   "title": "Dashboard queries failed/s",
+   "description": "Read side: 5xx per endpoint. 503 = cancelled by the 30 s statement_timeout.",
+   "gridPos": {
+    "x": 8,
+    "y": 27,
+    "w": 8,
+    "h": 8
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "reqps",
+     "custom": {
+      "lineWidth": 1,
+      "fillOpacity": 0
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "right",
+     "calcs": [
+      "mean",
+      "max"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum by (engine, envoy_virtual_cluster) (rate(envoy_vhost_vcluster_upstream_rq{engine=~\"$engine\",envoy_virtual_cluster=~\"kpis|timeseries|topn|reports\",envoy_response_code=~\"5..\"}[$__rate_interval]))",
+     "legendFormat": "{{engine}} {{envoy_virtual_cluster}}"
+    }
+   ]
+  },
+  {
+   "type": "timeseries",
+   "title": "Writes: reports/s and flush time",
+   "description": "Write side: stored reports/s (left) and average time per batch transaction (right).",
+   "gridPos": {
+    "x": 16,
+    "y": 27,
+    "w": 8,
+    "h": 8
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "lineWidth": 1,
+      "fillOpacity": 0
+     }
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byRegexp",
+       "options": ".*flush ms"
+      },
+      "properties": [
+       {
+        "id": "unit",
+        "value": "ms"
+       },
+       {
+        "id": "custom.axisPlacement",
+        "value": "right"
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "right",
+     "calcs": [
+      "mean",
+      "max"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum by (engine) (rate(cspscout_reports_written_total{engine=~\"$engine\"}[$__rate_interval]))",
+     "legendFormat": "{{engine}} written/s"
+    },
+    {
+     "refId": "B",
+     "expr": "1000 * sum by (engine) (rate(cspscout_flush_seconds_total{engine=~\"$engine\"}[$__rate_interval])) / sum by (engine) (rate(cspscout_flushes_total{engine=~\"$engine\"}[$__rate_interval]))",
+     "legendFormat": "{{engine}} flush ms"
+    }
+   ]
+  },
+  {
+   "type": "timeseries",
+   "title": "Database CPU (cores)",
+   "description": "CPU of the database container. Near the machine's core count = reads and writes compete.",
+   "gridPos": {
+    "x": 0,
+    "y": 35,
+    "w": 8,
+    "h": 8
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "lineWidth": 1,
+      "fillOpacity": 0
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "right",
+     "calcs": [
+      "mean",
+      "max"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum by (engine) (rate(podman_container_cpu_seconds_total{engine=~\"$engine\",name=\"cspscout-db-1\"}[$__rate_interval]))",
+     "legendFormat": "{{engine}}"
+    }
+   ]
+  },
+  {
+   "type": "timeseries",
+   "title": "Database disk write",
+   "description": "Bytes the database container writes (WAL, tables, indexes).",
+   "gridPos": {
+    "x": 8,
+    "y": 35,
+    "w": 8,
+    "h": 8
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "Bps",
+     "custom": {
+      "lineWidth": 1,
+      "fillOpacity": 0
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "right",
+     "calcs": [
+      "mean",
+      "max"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum by (engine) (rate(podman_container_block_output_total{engine=~\"$engine\",name=\"cspscout-db-1\"}[$__rate_interval]))",
+     "legendFormat": "{{engine}}"
+    }
+   ]
+  },
+  {
+   "type": "timeseries",
+   "title": "Write errors / dropped reports",
+   "description": "Failed batch transactions (retried) and reports refused because the queue was full.",
+   "gridPos": {
+    "x": 16,
+    "y": 35,
+    "w": 8,
+    "h": 8
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "lineWidth": 1,
+      "fillOpacity": 0
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "table",
+     "placement": "right",
+     "calcs": [
+      "mean",
+      "max"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum by (engine) (rate(cspscout_write_errors_total{engine=~\"$engine\"}[$__rate_interval]))",
+     "legendFormat": "{{engine}} write errors/s"
+    },
+    {
+     "refId": "B",
+     "expr": "sum by (engine) (rate(cspscout_reports_dropped_total{engine=~\"$engine\"}[$__rate_interval]))",
+     "legendFormat": "{{engine}} dropped/s"
+    }
+   ]
+  },
+  {
+   "type": "row",
+   "title": "Container usage (podman)",
+   "gridPos": {
+    "x": 0,
+    "y": 43,
     "w": 24,
     "h": 1
    },
@@ -452,7 +771,7 @@
    "description": "",
    "gridPos": {
     "x": 0,
-    "y": 27,
+    "y": 44,
     "w": 12,
     "h": 8
    },
@@ -498,7 +817,7 @@
    "description": "",
    "gridPos": {
     "x": 12,
-    "y": 27,
+    "y": 44,
     "w": 12,
     "h": 8
    },
@@ -544,7 +863,7 @@
    "description": "",
    "gridPos": {
     "x": 0,
-    "y": 35,
+    "y": 52,
     "w": 12,
     "h": 8
    },
@@ -590,7 +909,7 @@
    "description": "",
    "gridPos": {
     "x": 12,
-    "y": 35,
+    "y": 52,
     "w": 12,
     "h": 8
    },
@@ -632,10 +951,10 @@
   },
   {
    "type": "row",
-   "title": "Vergleich \u00fcber den gew\u00e4hlten Zeitraum (beide L\u00e4ufe ausw\u00e4hlen)",
+   "title": "Vergleich über den gewählten Zeitraum (beide Läufe auswählen)",
    "gridPos": {
     "x": 0,
-    "y": 43,
+    "y": 60,
     "w": 24,
     "h": 1
    },
@@ -646,11 +965,11 @@
    "title": "Engine-Vergleich",
    "gridPos": {
     "x": 0,
-    "y": 44,
+    "y": 61,
     "w": 24,
     "h": 6
    },
-   "description": "Latenzen, Fehler, CPU pro 1000 Requests: unabh\u00e4ngig von Leerlauf im Zeitraum.",
+   "description": "Latenzen, Fehler, CPU pro 1000 Requests: unabhängig von Leerlauf im Zeitraum.",
    "datasource": {
     "type": "prometheus",
     "uid": "prometheus"

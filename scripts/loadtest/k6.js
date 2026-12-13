@@ -1,5 +1,5 @@
 // Load test: CSP report intake (/r/<key>) plus a dashboard user querying live data (cache bypassed),
-// so both write and read paths hit the database. Started by run.ps1 inside the compose network.
+// so both write and read paths hit the database. Started by run.ps1 / run.sh inside the compose network.
 // Env: BASE (http://envoy:8080), ROOT_PASSWORD, INGEST_RATE (req/s), QUERY_RATE (req/s), DURATION (5m).
 import http from "k6/http";
 import { check } from "k6";

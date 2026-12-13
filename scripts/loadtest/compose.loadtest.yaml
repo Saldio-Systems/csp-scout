@@ -1,4 +1,4 @@
-# Load test + monitoring overlay. Used by scripts/loadtest/run.ps1:
+# Load test + monitoring overlay. Used by scripts/loadtest/run.ps1 (Windows) and run.sh (Linux/macOS):
 #   podman compose -f compose.yaml -f scripts/loadtest/compose.loadtest.yaml up -d
 # Grafana http://127.0.0.1:3000 (anonymous admin, local only), Prometheus http://127.0.0.1:9090
 services:
@@ -29,7 +29,8 @@ services:
     environment:
       CONTAINER_HOST: unix:///run/podman/podman.sock
     volumes:
-      - /run/podman/podman.sock:/run/podman/podman.sock
+      # run.sh sets PODMAN_SOCKET from `podman info` (rootless Linux: /run/user/<uid>/podman/podman.sock)
+      - ${PODMAN_SOCKET:-/run/podman/podman.sock}:/run/podman/podman.sock
     security_opt: ["label=disable"]
 
   grafana:

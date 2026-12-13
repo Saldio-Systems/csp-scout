@@ -148,6 +148,8 @@ Envoy terminates TLS (TLS 1.2+, HTTP/2), redirects port 80 to HTTPS and sets HST
 
 Monitoring: `GET /metrics` (Prometheus format) on the backend, port 8080. It is only reachable inside the container network; Envoy does not forward it. Key metrics: `cspscout_queue_depth`, `cspscout_reports_dropped_total`, `cspscout_write_errors_total`.
 
+Throughput: reports are written by `INGEST_WRITERS` parallel writers (default 4, one database connection each). Each writer owns a share of the issues, so they never wait on each other's rows. Raise it if `cspscout_queue_depth` stays high while the database still has CPU to spare. Dashboard queries run in their own pool with a 30 s `statement_timeout` (answered with 503), so they can never stall intake. Visitor and issue counts are HyperLogLog estimates in Valkey (about 1 % error); filtered views count them on the raw reports.
+
 ### Retention
 
 Configurable under *Settings → General* (*Einstellungen → Allgemein*). Defaults: raw data 30 days, hourly rollups 13 months. Minute rollups are kept for 8 days. Deletion runs hourly in small steps under an advisory lock, so several backend instances are fine.
@@ -180,15 +182,23 @@ The generator sends a realistic mix: analytics and font hosts, inline code, eval
 
 ### Load test: PostgreSQL vs. pgrust
 
+```sh
+./scripts/loadtest/run.sh                      # Linux/macOS: 5 min each, 2000 ingest req/s + 10 dashboard queries/s
+./scripts/loadtest/run.sh -IngestRate 5000 -Duration 2m -Engines pgrust
+```
+
 ```powershell
-./scripts/loadtest/run.ps1                     # 5 min each, 2000 ingest req/s + 10 dashboard queries/s
+./scripts/loadtest/run.ps1                     # Windows, same parameters
 ./scripts/loadtest/run.ps1 -IngestRate 5000 -Duration 2m -Engines pgrust
 ```
+
+`just loadtest <args>` picks the right script. `run.sh` also accepts `--engines postgres,pgrust --duration 2m --ingest-rate 5000 --query-rate 20 --keep`. It needs bash, curl and Podman. With rootless Podman on Linux, enable the API socket first: `systemctl --user enable --now podman.socket`.
 
 The script starts Prometheus, Grafana and the Podman exporter. It then runs the same k6 test (`scripts/loadtest/k6.js`) for each engine in turn, each on a fresh database. Measured are:
 
 - **RED:** Envoy, per endpoint
 - **Ingest pipeline:** `/metrics` on the backend
+- **Database, read vs. write:** dashboard query latency and failures, write throughput and time per batch, database CPU and disk
 - **CPU, RAM, disk and network per container:** Podman exporter
 
 Every series carries the label `engine`. Results:

@@ -25,6 +25,9 @@ pub struct Summary {
     pub new_issues: Vec<NewIssue>,
     /// Resolved issues that fired again in this batch.
     pub regressed_issues: Vec<NewIssue>,
+    /// (project, fingerprint) -> issue id, for the visitor estimates.
+    #[serde(skip)]
+    pub issue_ids: HashMap<(i64, Vec<u8>), i64>,
 }
 
 #[derive(Serialize, Debug)]
@@ -88,6 +91,7 @@ async fn write(db: &PgPool, valkey: &ConnectionManager, batch: &[Violation], sta
                     .fetch_add(started.elapsed().as_micros() as u64, Relaxed);
                 tracing::debug!(reports = batch.len(), took = ?started.elapsed(), "batch written");
                 publish(valkey, &summary).await;
+                crate::spread::record(valkey, batch, &summary.issue_ids).await;
                 return;
             }
             Err(sqlx::Error::Database(e))
@@ -122,6 +126,7 @@ pub async fn flush(db: &PgPool, batch: &[Violation]) -> Result<Summary, sqlx::Er
     for v in batch {
         *summary.reports.entry(v.project_id).or_default() += 1;
     }
+    summary.issue_ids = issue_ids;
     Ok(summary)
 }
 

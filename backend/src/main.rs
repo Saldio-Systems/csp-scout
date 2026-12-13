@@ -4,6 +4,7 @@ mod db;
 mod enrich;
 mod ingest;
 mod jobs;
+mod spread;
 mod stream;
 mod valkey;
 
@@ -69,12 +70,18 @@ async fn main() {
         .await
         .expect("settings")
         .noise_hosts;
-    let writer = tokio::spawn(ingest::writer::run(
-        rx,
-        db.clone(),
-        valkey.clone(),
-        ingest.clone(),
-    ));
+    let pool = db::writer_pool(ingest.cfg.writers as u32);
+    let writers: Vec<_> = rx
+        .into_iter()
+        .map(|rx| {
+            tokio::spawn(ingest::writer::run(
+                rx,
+                pool.clone(),
+                valkey.clone(),
+                ingest.clone(),
+            ))
+        })
+        .collect();
     jobs::spawn(db.clone(), ingest.clone());
     let live = stream::spawn_fanout(valkey_url);
 
@@ -97,9 +104,12 @@ async fn main() {
     .await
     .expect("server error");
     // The router (and with it the queue sender) is gone: the writer stores what is left and ends.
-    if tokio::time::timeout(Duration::from_secs(15), writer)
-        .await
-        .is_err()
+    if tokio::time::timeout(
+        Duration::from_secs(15),
+        futures_util::future::join_all(writers),
+    )
+    .await
+    .is_err()
     {
         tracing::error!("ingest queue not written within 15 s, reports lost");
     }
@@ -135,9 +145,13 @@ async fn api_headers(mut r: Response) -> Response {
     r
 }
 
-/// Logs slow and failing API calls (not every report: that would drown the log).
+/// Logs slow and failing API calls. Report intake (/r/) logs its own failures, throttled:
+/// under overload a line per refused report would drown the log (and the key is in the path).
 async fn request_log(req: Request, next: Next) -> Response {
     let (method, path) = (req.method().clone(), req.uri().path().to_owned());
+    if path.starts_with("/r/") {
+        return next.run(req).await;
+    }
     let started = std::time::Instant::now();
     let r = next.run(req).await;
     let took = started.elapsed();
@@ -230,10 +244,9 @@ async fn metrics(State(s): State<AppState>) -> ([(header::HeaderName, &'static s
         "Batches written",
         st.flushes.load(Relaxed),
     );
-    out += &c(
-        "cspscout_flush_seconds_total",
-        "Time spent writing batches",
-        st.flush_micros.load(Relaxed) / 1_000_000,
+    out += &format!(
+        "# HELP cspscout_flush_seconds_total Time spent writing batches\n# TYPE cspscout_flush_seconds_total counter\ncspscout_flush_seconds_total {:.6}\n",
+        st.flush_micros.load(Relaxed) as f64 / 1e6
     );
     out += &format!(
         "# HELP cspscout_queue_depth Reports waiting for the writer\n# TYPE cspscout_queue_depth gauge\ncspscout_queue_depth {}\n",
@@ -306,8 +319,10 @@ mod tests {
             strip_query: true,
             ip_limit: 10_000,
             key_limit: 10_000,
+            writers: 1,
         };
-        let (ingest, rx) = ingest::Ingest::new(b"test-secret".to_vec(), cfg);
+        let (ingest, mut rx) = ingest::Ingest::new(b"test-secret".to_vec(), cfg);
+        let rx = rx.pop().unwrap();
         let (live, _) = tokio::sync::broadcast::channel(16);
         (
             AppState {

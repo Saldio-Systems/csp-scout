@@ -61,6 +61,17 @@ impl From<sqlx::Error> for ApiError {
         {
             return Self::new(StatusCode::CONFLICT, "conflict", "already exists");
         }
+        // statement_timeout (see db::connect)
+        if let sqlx::Error::Database(d) = &e
+            && d.code().as_deref() == Some("57014")
+        {
+            tracing::warn!(error = %e, "query cancelled by statement_timeout");
+            return Self::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "timeout",
+                "query took too long: narrow the time range or the filter",
+            );
+        }
         tracing::error!(error = %e, "database error");
         Self::new(
             StatusCode::INTERNAL_SERVER_ERROR,

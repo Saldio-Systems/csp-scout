@@ -54,5 +54,11 @@ lint-backend:
     cargo clippy --all-targets -- -D warnings
 
 # Load test PostgreSQL vs. pgrust (5 min each) with Prometheus/Grafana, see README
+[windows]
 loadtest *args:
     ./scripts/loadtest/run.ps1 {{args}}
+
+# Same on Linux/macOS (bash); accepts the same parameters, e.g. just loadtest -Engines pgrust -Duration 1m
+[unix]
+loadtest *args:
+    ./scripts/loadtest/run.sh {{args}}

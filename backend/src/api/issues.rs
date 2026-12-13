@@ -70,6 +70,9 @@ async fn reporter_counts(s: &AppState, ids: &[i64]) -> ApiResult<HashMap<i64, i6
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
+    if let Some(counts) = crate::spread::issue_reporters(&s.valkey, ids).await {
+        return Ok(counts);
+    }
     let mut q = QueryBuilder::<Postgres>::new(
         "SELECT issue_id, count(DISTINCT reporter)::bigint FROM reports WHERE issue_id IN (",
     );

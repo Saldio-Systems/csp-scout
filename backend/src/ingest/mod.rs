@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
-/// Reports waiting for the writer. When full, new reports are refused (503) and counted.
+/// Reports waiting for the writers (all shards together). When full, new reports are refused (503) and counted.
 pub const QUEUE: usize = 20_000;
 pub const BODY_LIMIT: usize = 256 * 1024;
 const KEY_TTL: Duration = Duration::from_secs(60);
@@ -33,6 +33,9 @@ pub struct Config {
     /// Requests per minute per reporter (hashed IP) and per ingest key.
     pub ip_limit: u64,
     pub key_limit: u64,
+    /// Parallel database writers. Each owns the issues whose fingerprint maps to it,
+    /// so writers never wait on each other's issue rows.
+    pub writers: usize,
 }
 
 impl Config {
@@ -48,6 +51,7 @@ impl Config {
             strip_query: !std::env::var("KEEP_QUERY_STRINGS").is_ok_and(|v| v == "true"),
             ip_limit: num("RATE_LIMIT_IP", 600),
             key_limit: num("RATE_LIMIT_KEY", 300_000),
+            writers: num("INGEST_WRITERS", 4).clamp(1, 64) as usize,
         }
     }
 }
@@ -61,7 +65,7 @@ pub struct Project {
 type CachedKey = (Option<Arc<Project>>, Instant);
 
 pub struct Ingest {
-    tx: mpsc::Sender<Violation>,
+    tx: Vec<mpsc::Sender<Violation>>,
     secret: Vec<u8>,
     pub cfg: Config,
     keys: Mutex<HashMap<String, CachedKey>>,
@@ -72,8 +76,11 @@ pub struct Ingest {
 }
 
 impl Ingest {
-    pub fn new(secret: Vec<u8>, cfg: Config) -> (Arc<Self>, mpsc::Receiver<Violation>) {
-        let (tx, rx) = mpsc::channel(QUEUE);
+    /// One queue per writer (`cfg.writers`).
+    pub fn new(secret: Vec<u8>, cfg: Config) -> (Arc<Self>, Vec<mpsc::Receiver<Violation>>) {
+        let (tx, rx) = (0..cfg.writers)
+            .map(|_| mpsc::channel(QUEUE / cfg.writers))
+            .unzip();
         let ingest = Ingest {
             tx,
             secret,
@@ -379,7 +386,8 @@ pub async fn receive(
         Ok(Some(p)) => p,
         Ok(None) => return reject(&ing.stats.rejected_key, StatusCode::NOT_FOUND),
         Err(e) => {
-            tracing::warn!(error = %e, "ingest key lookup failed");
+            ing.warned
+                .warn(|| tracing::warn!(error = %e, "ingest key lookup failed"));
             return cors(StatusCode::SERVICE_UNAVAILABLE);
         }
     };
@@ -408,7 +416,8 @@ pub async fn receive(
             ing.stats.rejected_host.fetch_add(1, Ordering::Relaxed);
             continue;
         }
-        if ing.tx.try_send(v).is_ok() {
+        let shard = v.fingerprint.first().map_or(0, |b| *b as usize) % ing.tx.len();
+        if ing.tx[shard].try_send(v).is_ok() {
             ing.stats.accepted.fetch_add(1, Ordering::Relaxed);
         } else {
             let n = ing.stats.dropped.fetch_add(1, Ordering::Relaxed) + 1;
@@ -470,7 +479,10 @@ impl Ingest {
     }
 
     pub fn queue_depth(&self) -> usize {
-        QUEUE - self.tx.capacity()
+        self.tx
+            .iter()
+            .map(|t| t.max_capacity() - t.capacity())
+            .sum()
     }
 }
 
@@ -688,6 +700,7 @@ mod tests {
                 strip_query: true,
                 ip_limit: 1,
                 key_limit: 1,
+                writers: 1,
             },
         );
         let ip: IpAddr = "203.0.113.9".parse().unwrap();

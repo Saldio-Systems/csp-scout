@@ -20,6 +20,6 @@ Thumbs.db
 .vscode/*
 !.vscode/extensions.json
 
-# Load test output (scripts/loadtest/run.ps1)
+# Load test output (scripts/loadtest/run.ps1, run.sh)
 scripts/loadtest/results/
 scripts/loadtest/prometheus/targets.json

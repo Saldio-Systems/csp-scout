@@ -51,6 +51,7 @@ services:
       KEEP_QUERY_STRINGS: ${KEEP_QUERY_STRINGS:-false}
       RATE_LIMIT_IP: ${RATE_LIMIT_IP:-}
       RATE_LIMIT_KEY: ${RATE_LIMIT_KEY:-}
+      INGEST_WRITERS: ${INGEST_WRITERS:-}
       # Session cookie only over HTTPS (localhost counts as secure). false only for plain HTTP on other hosts.
       COOKIE_SECURE: ${COOKIE_SECURE:-true}
     read_only: true
