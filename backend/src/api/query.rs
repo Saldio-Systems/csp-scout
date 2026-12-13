@@ -57,32 +57,32 @@ const fn f(
 
 pub const FIELDS: &[FieldDef] = &[
     f("directive", "Directive", true, Kind::Text, true),
-    f("blocked_kind", "Blockiert (Art)", true, Kind::Text, true),
-    f("blocked_host", "Blockierter Host", true, Kind::Text, true),
-    f("document_host", "Seite (Host)", true, Kind::Text, true),
-    f("disposition", "Modus", true, Kind::Text, true),
+    f("blocked_kind", "Blocked (kind)", true, Kind::Text, true),
+    f("blocked_host", "Blocked host", true, Kind::Text, true),
+    f("document_host", "Page (host)", true, Kind::Text, true),
+    f("disposition", "Mode", true, Kind::Text, true),
     f("browser", "Browser", true, Kind::Text, true),
-    f("os", "Betriebssystem", true, Kind::Text, true),
-    f("device", "Gerät", true, Kind::Text, true),
-    f("env", "Umgebung", true, Kind::Text, true),
-    f("is_noise", "Rauschen", true, Kind::Bool, true),
-    f("document_path", "Seite (Pfad)", false, Kind::Text, true),
-    f("source_file", "Quelldatei", false, Kind::Text, true),
-    f("blocked_uri", "Blockierte URL", false, Kind::Text, false),
+    f("os", "Operating system", true, Kind::Text, true),
+    f("device", "Device", true, Kind::Text, true),
+    f("env", "Environment", true, Kind::Text, true),
+    f("is_noise", "Noise", true, Kind::Bool, true),
+    f("document_path", "Page (path)", false, Kind::Text, true),
+    f("source_file", "Source file", false, Kind::Text, true),
+    f("blocked_uri", "Blocked URL", false, Kind::Text, false),
     f(
         "browser_version",
-        "Browser-Version",
+        "Browser version",
         false,
         Kind::Text,
         true,
     ),
     f("release", "Release", false, Kind::Text, true),
-    f("language", "Sprache", false, Kind::Text, true),
+    f("language", "Language", false, Kind::Text, true),
     f("referrer", "Referrer", false, Kind::Text, false),
-    f("sample", "Script-Sample", false, Kind::Text, false),
-    f("user_agent", "User-Agent", false, Kind::Text, false),
-    f("format", "Report-Format", false, Kind::Text, true),
-    f("status_code", "HTTP-Status", false, Kind::Int, true),
+    f("sample", "Script sample", false, Kind::Text, false),
+    f("user_agent", "User agent", false, Kind::Text, false),
+    f("format", "Report format", false, Kind::Text, true),
+    f("status_code", "HTTP status", false, Kind::Int, true),
     f("issue_id", "Issue", false, Kind::Int, false),
 ];
 
@@ -746,7 +746,7 @@ pub async fn timeseries(
             if i < top {
                 series.push(Series { name, data });
             } else if i == top {
-                series.push(Series { name: "andere".into(), data });
+                series.push(Series { name: "other".into(), data });
             } else {
                 let other = series.last_mut().expect("other series");
                 other.data.iter_mut().zip(data).for_each(|(a, b)| *a += b);

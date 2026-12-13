@@ -37,19 +37,19 @@ const issueToast = (title: string, color: 'info' | 'error') => (i: unknown) => {
     description: `${issue.directive} → ${issue.blocked_host || issue.blocked_kind}`,
     color,
     icon: color === 'error' ? 'i-lucide-rotate-ccw' : 'i-lucide-sparkles',
-    actions: [{ label: 'Öffnen', to: link(`/issues/${issue.id}`) }],
+    actions: [{ label: t('common.open'), to: link(`/issues/${issue.id}`) }],
   })
 }
-onLive('issue.new', issueToast('Neues Issue', 'info'))
-onLive('issue.regressed', issueToast('Regression', 'error'))
+onLive('issue.new', issueToast(t('nav.newIssue'), 'info'))
+onLive('issue.regressed', issueToast(t('status.regressed'), 'error'))
 
 const nav = computed<NavigationMenuItem[]>(() => [
-  { label: 'Dashboard', icon: 'i-lucide-layout-dashboard', to: link('/') },
-  { label: 'Explorer', icon: 'i-lucide-list-filter', to: link('/explorer') },
-  { label: 'Issues', icon: 'i-lucide-shield-alert', to: link('/issues') },
+  { label: t('nav.dashboard'), icon: 'i-lucide-layout-dashboard', to: link('/') },
+  { label: t('nav.explorer'), icon: 'i-lucide-list-filter', to: link('/explorer') },
+  { label: t('nav.issues'), icon: 'i-lucide-shield-alert', to: link('/issues') },
 ])
 const settingsNav = computed<NavigationMenuItem[]>(() => [
-  { label: 'Einstellungen', icon: 'i-lucide-settings', to: link('/settings/projects'), active: useRoute().path.startsWith('/settings') },
+  { label: t('nav.settings'), icon: 'i-lucide-settings', to: link('/settings/projects'), active: useRoute().path.startsWith('/settings') },
 ])
 const favorites = computed(() => views.value.filter((v) => v.favorite))
 
@@ -63,28 +63,28 @@ watch(() => state.value.project, async (p) => {
 const groups = computed<CommandPaletteGroup[]>(() => [
   {
     id: 'nav',
-    label: 'Navigation',
+    label: t('nav.navigation'),
     items: [
       ...nav.value.map((n) => ({ label: n.label as string, icon: n.icon, to: n.to })),
-      { label: 'Projekte & Report-Endpunkte', icon: 'i-lucide-folder-key', to: link('/settings/projects') },
+      { label: t('nav.projectsEndpoints'), icon: 'i-lucide-folder-key', to: link('/settings/projects') },
       ...(can('admin') ? [
-        { label: 'Benutzer', icon: 'i-lucide-users', to: link('/settings/users') },
-        { label: 'Allgemeine Einstellungen', icon: 'i-lucide-sliders-horizontal', to: link('/settings/general') },
-        { label: 'Audit-Log', icon: 'i-lucide-scroll-text', to: link('/settings/audit') },
+        { label: t('nav.users'), icon: 'i-lucide-users', to: link('/settings/users') },
+        { label: t('nav.generalSettings'), icon: 'i-lucide-sliders-horizontal', to: link('/settings/general') },
+        { label: t('nav.auditLog'), icon: 'i-lucide-scroll-text', to: link('/settings/audit') },
       ] : []),
     ],
   },
   {
     id: 'views',
-    label: 'Gespeicherte Views',
+    label: t('nav.savedViews'),
     items: views.value.map((v) => ({
-      label: v.name, suffix: v.shared ? `geteilt von ${v.owner}` : 'privat', icon: v.favorite ? 'i-lucide-star' : 'i-lucide-bookmark',
+      label: v.name, suffix: v.shared ? t('views.sharedBy', { owner: v.owner }) : t('views.private'), icon: v.favorite ? 'i-lucide-star' : 'i-lucide-bookmark',
       onSelect: () => openView(v),
     })),
   },
   {
     id: 'issues',
-    label: 'Offene Issues',
+    label: t('nav.openIssues'),
     items: recentIssues.value.map((i) => ({
       label: `${i.directive} → ${i.blocked_host || KIND_LABEL[i.blocked_kind] || i.blocked_kind}`,
       suffix: i.document_host, icon: 'i-lucide-shield-alert', to: link(`/issues/${i.id}`),
@@ -97,7 +97,7 @@ const groups = computed<CommandPaletteGroup[]>(() => [
   <UDashboardGroup unit="rem" storage="local">
     <UDashboardSidebar collapsible resizable :default-size="15" :min-size="12" :max-size="22" :ui="{ footer: 'border-t border-default' }">
       <template #header="{ collapsed }">
-        <NuxtLink :to="link('/')" class="flex items-center gap-2 font-semibold" aria-label="CSPScout, zum Dashboard">
+        <NuxtLink :to="link('/')" class="flex items-center gap-2 font-semibold" :aria-label="t('nav.home')">
           <img src="/favicon.svg" alt="" class="size-6 shrink-0">
           <span v-if="!collapsed" class="truncate">CSPScout</span>
         </NuxtLink>
@@ -105,11 +105,11 @@ const groups = computed<CommandPaletteGroup[]>(() => [
 
       <template #default="{ collapsed }">
         <ProjectSwitcher :collapsed="collapsed" />
-        <UDashboardSearchButton :collapsed="collapsed" class="bg-transparent ring-default" label="Suchen…" />
+        <UDashboardSearchButton :collapsed="collapsed" class="bg-transparent ring-default" :label="t('nav.search')" />
         <UNavigationMenu :collapsed="collapsed" :items="nav" orientation="vertical" tooltip />
 
         <div v-if="favorites.length && !collapsed" class="mt-4">
-          <p class="px-2.5 pb-1 text-xs font-medium text-muted">Favoriten</p>
+          <p class="px-2.5 pb-1 text-xs font-medium text-muted">{{ t('nav.favorites') }}</p>
           <UButton
             v-for="v in favorites" :key="v.id" :label="v.name" icon="i-lucide-star" color="neutral" variant="ghost"
             block class="justify-start" size="sm" @click="openView(v)"
@@ -124,7 +124,7 @@ const groups = computed<CommandPaletteGroup[]>(() => [
       </template>
     </UDashboardSidebar>
 
-    <UDashboardSearch :groups="groups" placeholder="Seite, View oder Issue suchen…" :color-mode="false" />
+    <UDashboardSearch :groups="groups" :placeholder="t('nav.searchPlaceholder')" :color-mode="false" />
 
     <slot />
   </UDashboardGroup>

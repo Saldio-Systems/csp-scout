@@ -5,7 +5,7 @@
         <img src="/favicon.svg" alt="" class="size-11">
         <div>
           <h1 class="text-xl font-semibold text-highlighted">CSPScout</h1>
-          <p class="text-sm text-muted">Content-Security-Policy-Reports im Blick</p>
+          <p class="text-sm text-muted">{{ t('auth.tagline') }}</p>
         </div>
       </div>
       <slot />

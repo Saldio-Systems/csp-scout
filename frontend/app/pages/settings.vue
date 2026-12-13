@@ -1,13 +1,13 @@
 <script setup lang="ts">
-useHead({ title: 'Einstellungen · CSPScout' })
+useHead({ title: `${t('nav.settings')} · CSPScout` })
 const can = useCan()
 const link = useScopedLink()
 const links = computed(() => [
-  { label: 'Projekte', icon: 'i-lucide-folder-key', to: link('/settings/projects') },
+  { label: t('settings.projects'), icon: 'i-lucide-folder-key', to: link('/settings/projects') },
   ...(can('admin') ? [
-    { label: 'Benutzer', icon: 'i-lucide-users', to: link('/settings/users') },
-    { label: 'Allgemein', icon: 'i-lucide-sliders-horizontal', to: link('/settings/general') },
-    { label: 'Audit-Log', icon: 'i-lucide-scroll-text', to: link('/settings/audit') },
+    { label: t('nav.users'), icon: 'i-lucide-users', to: link('/settings/users') },
+    { label: t('settings.general'), icon: 'i-lucide-sliders-horizontal', to: link('/settings/general') },
+    { label: t('nav.auditLog'), icon: 'i-lucide-scroll-text', to: link('/settings/audit') },
   ] : []),
 ])
 </script>
@@ -15,7 +15,7 @@ const links = computed(() => [
 <template>
   <UDashboardPanel id="settings" :ui="{ body: 'lg:py-8' }">
     <template #header>
-      <UDashboardNavbar title="Einstellungen">
+      <UDashboardNavbar :title="t('nav.settings')">
         <template #leading><UDashboardSidebarCollapse /></template>
       </UDashboardNavbar>
       <UDashboardToolbar>

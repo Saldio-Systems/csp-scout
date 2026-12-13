@@ -4,7 +4,7 @@ const props = defineProps<{ ingestKey: string }>()
 const env = ref('prod')
 const release = ref('')
 const enforce = ref(false)
-const policy = ref("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
+const policy = ref("default-src 'self'; script-src 'self' 'report-sample'; style-src 'self' 'report-sample'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
 
 const endpoint = computed(() => {
   const q = new URLSearchParams()
@@ -18,7 +18,7 @@ const value = computed(() => `${policy.value.replace(/;\s*$/, '')}; report-uri $
 const reporting = computed(() => `cspscout="${endpoint.value}"`)
 
 const tabs = computed(() => [
-  { label: 'HTTP-Header', code: `Reporting-Endpoints: ${reporting.value}\n${header.value}: ${value.value}` },
+  { label: t('snippet.httpHeader'), code: `Reporting-Endpoints: ${reporting.value}\n${header.value}: ${value.value}` },
   { label: 'nginx', code: `add_header Reporting-Endpoints '${reporting.value}' always;\nadd_header ${header.value} "${value.value}" always;` },
   { label: 'Apache', code: `Header always set Reporting-Endpoints '${reporting.value}'\nHeader always set ${header.value} "${value.value}"` },
   {
@@ -35,31 +35,30 @@ const tabs = computed(() => [
 <template>
   <div class="space-y-4">
     <div class="grid gap-3 sm:grid-cols-3">
-      <UFormField label="Umgebung (env)" hint="optional">
+      <UFormField :label="t('snippet.env')" :hint="t('common.optional')">
         <UInput v-model="env" placeholder="prod" class="w-full" />
       </UFormField>
-      <UFormField label="Release" hint="optional">
-        <UInput v-model="release" placeholder="z. B. 1.4.2" class="w-full" />
+      <UFormField :label="t('field.release')" :hint="t('common.optional')">
+        <UInput v-model="release" :placeholder="t('snippet.releasePlaceholder')" class="w-full" />
       </UFormField>
-      <UFormField label="Modus">
-        <USwitch v-model="enforce" :label="enforce ? 'Durchsetzen (blockiert)' : 'Nur melden (Report-Only)'" />
+      <UFormField :label="t('snippet.mode')">
+        <USwitch v-model="enforce" :label="enforce ? t('snippet.enforce') : t('snippet.reportOnly')" />
       </UFormField>
     </div>
-    <UFormField label="Policy" help="Mit Report-Only starten: Verstösse sammeln, Policy anpassen, dann durchsetzen.">
+    <UFormField :label="t('snippet.policy')" :help="t('snippet.policyHelp')">
       <UTextarea v-model="policy" :rows="2" autoresize class="mono w-full" />
     </UFormField>
     <div>
-      <p class="mb-1 text-sm font-medium">Report-Endpunkt</p>
-      <CopyCode :code="endpoint" label="Report-Endpunkt" />
+      <p class="mb-1 text-sm font-medium">{{ t('snippet.endpoint') }}</p>
+      <CopyCode :code="endpoint" :label="t('snippet.endpoint')" />
     </div>
     <UTabs :items="tabs" variant="link" :ui="{ content: 'pt-3' }">
       <template #content="{ item }">
-        <CopyCode :code="item.code" :label="`Konfiguration für ${item.label}`" />
+        <CopyCode :code="item.code" :label="t('snippet.configFor', { name: item.label })" />
       </template>
     </UTabs>
     <p class="text-xs text-muted">
-      Weitere Tags hängen Sie als Query an (<code class="mono">?team=shop</code>), sie erscheinen als Filter „Tag team“.
-      Query-Strings in gemeldeten URLs werden beim Speichern entfernt.
+      {{ t('snippet.tagsBefore') }}<code class="mono">?team=shop</code>{{ t('snippet.tagsAfter') }}
     </p>
   </div>
 </template>

@@ -9,14 +9,14 @@ defineProps<{ title: string; hint?: string; loading?: boolean; error?: string; e
       <UTooltip v-if="hint" :text="hint">
         <UIcon name="i-lucide-info" class="size-3.5 text-dimmed" />
       </UTooltip>
-      <UIcon v-if="loading" name="i-lucide-loader-circle" class="size-3.5 animate-spin text-dimmed" aria-label="lädt" />
+      <UIcon v-if="loading" name="i-lucide-loader-circle" class="size-3.5 animate-spin text-dimmed" :aria-label="t('common.loading')" />
       <div class="ml-auto"><slot name="actions" /></div>
     </header>
     <div class="min-h-0 flex-1 px-4 pb-4">
       <UAlert v-if="error" color="error" variant="subtle" icon="i-lucide-circle-alert" :title="error" />
       <slot v-else-if="empty === undefined" />
       <div v-else-if="empty && !loading" class="flex h-full min-h-24 items-center justify-center text-sm text-muted">
-        {{ emptyText ?? 'Keine Daten im Zeitraum' }}
+        {{ emptyText ?? t('common.noData') }}
       </div>
       <slot v-else-if="!empty" />
       <div v-else class="space-y-2 py-2">

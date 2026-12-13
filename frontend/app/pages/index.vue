@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { Kpi, TimeSeries } from '~/utils/types'
 
-useHead({ title: 'Dashboard · CSPScout' })
+useHead({ title: `${t('nav.dashboard')} · CSPScout` })
 const { body, state } = useScope()
 const filtered = computed(() => state.value.conds.length > 0)
 const link = useScopedLink()
@@ -16,7 +16,7 @@ const empty = computed(() => cur.value && prev.value && !cur.value.total_with_no
 <template>
   <UDashboardPanel id="dashboard">
     <template #header>
-      <UDashboardNavbar title="Dashboard">
+      <UDashboardNavbar :title="t('nav.dashboard')">
         <template #leading><UDashboardSidebarCollapse /></template>
         <template #right><ScopeBar /></template>
       </UDashboardNavbar>
@@ -29,43 +29,43 @@ const empty = computed(() => cur.value && prev.value && !cur.value.total_with_no
       <div v-else class="space-y-4">
         <div class="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
           <KpiCard
-            label="Reports" icon="i-lucide-activity" :value="cur?.reports" :previous="prev?.reports" bad-when-up :loading="loading"
-            :spark="series?.data?.total" :sub="cur ? (filtered ? 'gefiltert' : state.noise ? `inkl. ${pct(cur.noise, cur.total_with_noise)} Rauschen` : `${pct(cur.noise, cur.total_with_noise)} Rauschen ausgeblendet`) : undefined" :to="link('/explorer')"
+            :label="t('dashboard.reports')" icon="i-lucide-activity" :value="cur?.reports" :previous="prev?.reports" bad-when-up :loading="loading"
+            :spark="series?.data?.total" :sub="cur ? (filtered ? t('dashboard.filtered') : t(state.noise ? 'dashboard.noiseIncluded' : 'dashboard.noiseHidden', { pct: pct(cur.noise, cur.total_with_noise) })) : undefined" :to="link('/explorer')"
           />
           <KpiCard
-            label="Blockiert" icon="i-lucide-shield-x" :value="cur?.enforce" :previous="prev?.enforce" bad-when-up :loading="loading"
-            hint="Verstösse unter einer durchgesetzten Policy: hier ist im Browser tatsächlich etwas nicht geladen oder ausgeführt worden."
-            :sub="cur ? `${pct(cur.enforce, cur.reports)} der Reports` : undefined"
+            :label="t('dashboard.blocked')" icon="i-lucide-shield-x" :value="cur?.enforce" :previous="prev?.enforce" bad-when-up :loading="loading"
+            :hint="t('dashboard.blockedHint')"
+            :sub="cur ? t('dashboard.ofReports', { pct: pct(cur.enforce, cur.reports) }) : undefined"
           />
-          <KpiCard label="Blockierte Hosts" icon="i-lucide-globe-lock" :value="cur?.blocked_hosts" :previous="prev?.blocked_hosts" bad-when-up :loading="loading" hint="Verschiedene fremde Hosts, die geladen werden sollten." />
-          <KpiCard label="Neue Hosts" icon="i-lucide-sparkles" :value="cur?.new_hosts" :previous="prev?.new_hosts" bad-when-up :loading="loading" hint="Erstmals in diesem Zeitraum gesehen, im ganzen Projekt. Häufigster Hinweis auf eingeschleuste Skripte." :sub="filtered ? 'projektweit, ohne Filter' : undefined" />
-          <KpiCard label="Betroffene Besucher" icon="i-lucide-users" :value="cur?.reporters" :previous="prev?.reporters" :loading="loading" hint="Geschätzt aus einem täglich wechselnden, anonymen Hash. Keine IP gespeichert." />
-          <KpiCard label="Issues" icon="i-lucide-shield-alert" :value="cur?.issues" :previous="prev?.issues" bad-when-up :loading="loading" hint="Verschiedene Verstoss-Gruppen mit Aktivität im Zeitraum." :to="link('/issues')" />
+          <KpiCard :label="t('dashboard.blockedHosts')" icon="i-lucide-globe-lock" :value="cur?.blocked_hosts" :previous="prev?.blocked_hosts" bad-when-up :loading="loading" :hint="t('dashboard.blockedHostsHint')" />
+          <KpiCard :label="t('dashboard.newHosts')" icon="i-lucide-sparkles" :value="cur?.new_hosts" :previous="prev?.new_hosts" bad-when-up :loading="loading" :hint="t('dashboard.newHostsHint')" :sub="filtered ? t('dashboard.projectWide') : undefined" />
+          <KpiCard :label="t('dashboard.visitors')" icon="i-lucide-users" :value="cur?.reporters" :previous="prev?.reporters" :loading="loading" :hint="t('dashboard.visitorsHint')" />
+          <KpiCard :label="t('nav.issues')" icon="i-lucide-shield-alert" :value="cur?.issues" :previous="prev?.issues" bad-when-up :loading="loading" :hint="t('dashboard.issuesHint')" :to="link('/issues')" />
         </div>
 
         <TimeseriesPanel ref="series" />
 
         <div class="grid gap-4 xl:grid-cols-3">
-          <TopList class="xl:col-span-2" title="Blockierte Hosts" field="blocked_host" mono skip-empty hint="Was geladen werden sollte. Klick filtert." :limit="10" />
+          <TopList class="xl:col-span-2" :title="t('dashboard.blockedHosts')" field="blocked_host" mono skip-empty :hint="t('dashboard.topBlockedHint')" :limit="10" />
           <NewSeenPanel />
         </div>
 
         <div class="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-          <TopList title="Directives" field="directive" mono />
-          <TopList title="Art des Verstosses" field="blocked_kind" hint="Inline-Code und eval() deuten auf XSS oder fehlende Nonces, fremde Hosts auf Drittanbieter oder Skimmer." />
-          <TopList title="Betroffene Seiten" field="document_host" mono />
+          <TopList :title="t('dashboard.directives')" field="directive" mono />
+          <TopList :title="t('dashboard.kind')" field="blocked_kind" :hint="t('dashboard.kindHint')" />
+          <TopList :title="t('dashboard.pages')" field="document_host" mono />
         </div>
 
         <div class="grid gap-4 xl:grid-cols-2">
-          <TopList title="Seiten (Pfad)" field="document_path" mono hint="Aus Rohdaten, mit Anzahl betroffener Besucher." />
-          <TopList title="Quelldateien" field="source_file" mono skip-empty hint="Welches Skript den Verstoss ausgelöst hat." />
+          <TopList :title="t('field.document_path')" field="document_path" mono :hint="t('dashboard.pathsHint')" />
+          <TopList :title="t('dashboard.sourceFiles')" field="source_file" mono skip-empty :hint="t('dashboard.sourceFilesHint')" />
         </div>
 
         <div class="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-          <DonutPanel title="Modus" field="disposition" hint="enforce: blockiert. report: nur gemeldet (Report-Only)." />
-          <DonutPanel title="Browser" field="browser" />
-          <DonutPanel title="Gerät" field="device" />
-          <DonutPanel title="Umgebung" field="env" hint="Aus dem Query-Parameter env der report-uri." />
+          <DonutPanel :title="t('field.disposition')" field="disposition" :hint="t('dashboard.modeHint')" />
+          <DonutPanel :title="t('field.browser')" field="browser" />
+          <DonutPanel :title="t('field.device')" field="device" />
+          <DonutPanel :title="t('field.env')" field="env" :hint="t('dashboard.envHint')" />
         </div>
 
         <HeatmapPanel />

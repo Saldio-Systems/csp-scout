@@ -18,11 +18,11 @@ async function save() {
       },
     })
     await loadViews()
-    toast.add({ title: 'View gespeichert', description: name.value, color: 'success', icon: 'i-lucide-bookmark-check' })
+    toast.add({ title: t('saveView.saved'), description: name.value, color: 'success', icon: 'i-lucide-bookmark-check' })
     open.value = false
     name.value = ''
   } catch (e) {
-    toast.add({ title: 'Speichern fehlgeschlagen', description: errorMessage(e), color: 'error' })
+    toast.add({ title: t('common.saveFailed'), description: errorMessage(e), color: 'error' })
   } finally {
     saving.value = false
   }
@@ -30,19 +30,19 @@ async function save() {
 </script>
 
 <template>
-  <UModal v-model:open="open" title="View speichern" description="Filter und Zeitraum unter einem Namen ablegen.">
+  <UModal v-model:open="open" :title="t('saveView.title')" :description="t('saveView.description')">
     <template #body>
       <form id="save-view" class="space-y-4" @submit.prevent="save">
-        <UFormField label="Name" required>
-          <UInput v-model="name" placeholder="z. B. Checkout: fremde Skripte" class="w-full" autofocus maxlength="120" />
+        <UFormField :label="t('common.name')" required>
+          <UInput v-model="name" :placeholder="t('saveView.placeholder')" class="w-full" autofocus maxlength="120" />
         </UFormField>
-        <USwitch v-model="shared" label="Mit dem Team teilen" description="Alle Benutzer sehen und laden diese View." />
+        <USwitch v-model="shared" :label="t('saveView.share')" :description="t('saveView.shareHint')" />
       </form>
     </template>
     <template #footer>
       <div class="flex w-full justify-end gap-2">
-        <UButton label="Abbrechen" color="neutral" variant="ghost" @click="open = false" />
-        <UButton label="Speichern" type="submit" form="save-view" :loading="saving" :disabled="!name.trim()" />
+        <UButton :label="t('common.cancel')" color="neutral" variant="ghost" @click="open = false" />
+        <UButton :label="t('common.save')" type="submit" form="save-view" :loading="saving" :disabled="!name.trim()" />
       </div>
     </template>
   </UModal>

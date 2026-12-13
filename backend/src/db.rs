@@ -100,7 +100,7 @@ pub async fn ensure_ui_project(pool: &PgPool) -> Result<(), sqlx::Error> {
            INSERT INTO projects (slug, name) VALUES ('cspscout-ui', 'CSPScout UI')
            ON CONFLICT (slug) DO NOTHING RETURNING id
          )
-         INSERT INTO ingest_keys (project_id, key, label) SELECT id, $1, 'CSP der eigenen Oberfläche' FROM p",
+         INSERT INTO ingest_keys (project_id, key, label) SELECT id, $1, 'CSP of the CSPScout UI' FROM p",
     )
     .bind(UI_REPORT_KEY)
     .execute(pool)

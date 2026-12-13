@@ -9,19 +9,20 @@ export async function loadFields() {
 }
 
 export const OP_LABEL: Record<Op, string> = {
-  eq: 'ist', neq: 'ist nicht', in: 'ist', not_in: 'ist nicht', contains: 'enthält', starts_with: 'beginnt mit', exists: 'vorhanden',
+  eq: t('op.is'), neq: t('op.isNot'), in: t('op.is'), not_in: t('op.isNot'), contains: t('op.contains'), starts_with: t('op.startsWith'), exists: t('op.exists'),
 }
 
 export function fieldLabel(name: string) {
   if (name.startsWith('tag.')) return `Tag ${name.slice(4)}`
+  if (has(`field.${name}`)) return t(`field.${name}`)
   return useFieldList().value.find((f) => f.name === name)?.label ?? name
 }
 
-/** Human value: kinds and booleans in words, empty as "(leer)". */
+/** Human value: kinds and booleans in words, empty as "(empty)". */
 export function valueLabel(field: string, v: unknown): string {
-  if (v === '' || v == null) return '(leer)'
+  if (v === '' || v == null) return t('value.empty')
   if (field === 'blocked_kind') return KIND_LABEL[String(v)] ?? String(v)
-  if (field === 'is_noise') return v ? 'ja' : 'nein'
-  if (field === 'disposition') return v === 'enforce' ? 'blockiert (enforce)' : v === 'report' ? 'nur gemeldet (report-only)' : String(v)
+  if (field === 'is_noise') return v ? t('common.yes') : t('common.no')
+  if (field === 'disposition') return v === 'enforce' ? t('value.enforce') : v === 'report' ? t('value.report') : String(v)
   return String(v)
 }

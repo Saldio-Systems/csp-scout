@@ -28,7 +28,7 @@ const sparkPath = computed(() => {
     <USkeleton v-if="loading && value == null" class="mt-1 h-8 w-24" />
     <div v-else class="flex items-baseline gap-2">
       <span class="tabular text-2xl font-semibold text-highlighted">{{ short(value) }}</span>
-      <span v-if="d" class="tabular text-xs font-medium" :class="tone" :title="`Vorperiode: ${num(previous)}`">{{ d.text }}</span>
+      <span v-if="d" class="tabular text-xs font-medium" :class="tone" :title="t('kpi.previous', { n: num(previous) })">{{ d.text }}</span>
     </div>
     <p v-if="sub" class="truncate text-xs text-muted">{{ sub }}</p>
     <svg v-if="sparkPath" viewBox="0 0 100 30" preserveAspectRatio="none" class="pointer-events-none absolute right-0 bottom-0 h-10 w-1/2 opacity-60" aria-hidden="true">
