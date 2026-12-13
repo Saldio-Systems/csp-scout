@@ -1,3 +1,11 @@
+## Language
+
+- English for everything in the repository and on GitHub: code, identifiers,
+  comments, commit messages, docs, issues, pull requests and review comments.
+- Replies to the user in the terminal/chat are in German.
+- The app UI is German today; new UI strings go through i18n once it exists
+  (see the i18n issue).
+
 ## Security skills
 
 - Any change that creates or modifies cookies, sessions or authentication

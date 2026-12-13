@@ -17,7 +17,7 @@ Ausführliche Begründungen, Alternativen und Folgen: ADRs in [docs/adr/](docs/a
 | Cache/Realtime | **Valkey** | Pub/Sub für den Live-Feed (auch bei mehreren Backend-Instanzen), Rate-Limits, kurzer Query-Cache. Ersetzt `LISTEN/NOTIFY`, dessen Unterstützung in pgrust unklar ist |
 | Frontend | **Nuxt 4** (SPA-Modus, statisch gebaut), **Nuxt UI v4** (Tailwind v4), **Apache ECharts** via `vue-echarts` | Nuxt UI bringt Tabellen, Command-Palette, Datepicker und Formulare mit. ECharts rendert auf Canvas und kommt mit Heatmaps, Zeitreihen mit Zoom und grossen Datenmengen zurecht |
 | Edge | **Envoy** (Proxy) + **nginx** (statische Dateien) | Envoy leitet `/api/` und `/r/` ans Backend, alles andere an nginx, das die statisch gebaute Nuxt-SPA ausliefert. TLS terminiert Envoy (Zertifikate per Volume) |
-| Auth | Intern, **Argon2id**, Session-Cookies (`__Host-`, HttpOnly, Secure, SameSite=Strict) | Kein JWT im Browser, Sessions serverseitig widerrufbar |
+| Auth | Intern, **Argon2id**, Session-Cookies (`__Host-Http-`, HttpOnly, Secure, SameSite=Strict) | Kein JWT im Browser, Sessions serverseitig widerrufbar |
 | Container | Ein `compose.yaml`, lauffähig mit `docker compose` und `podman compose` | Vollqualifizierte Image-Namen (`docker.io/...`) für Podman |
 
 ### DB-Umschaltung (ohne Code-Änderung)
@@ -152,7 +152,7 @@ Jede Phase endet in einem lauffähigen Zustand. **MVP = Phasen 0–8.**
 ### Phase 3 – Auth & Benutzer
 - [x] **T3.1** Passwort-Hashing mit Argon2id (Crate `argon2`, PHC-String, m=64 MiB, t=3, p=1), Mindestlänge 12, Stärkeprüfung (zxcvbn)
 - [x] **T3.2** Bootstrap: Gibt es keinen User, wird `root` angelegt. Passwort aus `ROOT_PASSWORD`, sonst 24 zufällige Zeichen, einmalig gut sichtbar im Log ausgegeben. Flag `must_change_password` erzwingt den Wechsel beim ersten Login
-- [x] **T3.3** Sessions: 256-Bit-Zufallstoken, in der DB nur als SHA-256-Hash. Cookie `__Host-session` (HttpOnly, Secure, SameSite=Strict). Idle-Timeout 8 h, absolut 7 d, Token-Rotation beim Login, Logout widerruft
+- [x] **T3.3** Sessions: 256-Bit-Zufallstoken, in der DB nur als SHA-256-Hash. Cookie `__Host-Http-session` (HttpOnly, Secure, SameSite=Strict). Idle-Timeout 8 h, absolut 7 d, Token-Rotation beim Login, Logout widerruft
 - [x] **T3.4** CSRF: SameSite=Strict + `Origin`-Prüfung bei allen schreibenden Requests
 - [x] **T3.5** Brute-Force-Schutz: Rate-Limit pro IP und pro Benutzer, exponentielles Backoff, einheitliche Fehlermeldung, konstante Antwortzeit auch bei unbekanntem User → Sperre ab 5 Fehlversuchen pro Benutzer, ab 20 pro IP (ein Büro hinter NAT sperrt sich nicht selbst aus)
 - [x] **T3.6** Rollen `admin` (Benutzer, Projekte, Einstellungen), `analyst` (Triage, Views), `viewer` (nur lesen). Middleware-Guards
