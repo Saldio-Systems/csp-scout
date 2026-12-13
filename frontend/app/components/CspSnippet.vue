@@ -4,7 +4,7 @@ const props = defineProps<{ ingestKey: string }>()
 const env = ref('prod')
 const release = ref('')
 const enforce = ref(false)
-const policy = ref("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
+const policy = ref("default-src 'self'; script-src 'self' 'report-sample'; style-src 'self' 'report-sample'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
 
 const endpoint = computed(() => {
   const q = new URLSearchParams()

@@ -214,7 +214,7 @@ const de: typeof en = {
     enforce: 'Durchsetzen (blockiert)',
     reportOnly: 'Nur melden (Report-Only)',
     policy: 'Policy',
-    policyHelp: 'Mit Report-Only starten: Verstösse sammeln, Policy anpassen, dann durchsetzen.',
+    policyHelp: 'Mit Report-Only starten: Verstösse sammeln, Policy anpassen, dann durchsetzen. Mit \'report-sample\' in script-src und style-src schickt der Browser auch die ersten 40 Zeichen des blockierten Codes mit.',
     endpoint: 'Report-Endpunkt',
     configFor: 'Konfiguration für {name}',
     tagsBefore: 'Weitere Tags hängen Sie als Query an (',

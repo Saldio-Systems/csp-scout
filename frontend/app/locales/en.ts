@@ -213,7 +213,7 @@ export default {
     enforce: 'Enforce (blocks)',
     reportOnly: 'Report only (Report-Only)',
     policy: 'Policy',
-    policyHelp: 'Start with Report-Only: collect violations, adjust the policy, then enforce it.',
+    policyHelp: 'Start with Report-Only: collect violations, adjust the policy, then enforce it. With \'report-sample\' in script-src and style-src, the browser also sends the first 40 characters of the blocked code.',
     endpoint: 'Report endpoint',
     configFor: 'Configuration for {name}',
     tagsBefore: 'Add more tags as query parameters (',

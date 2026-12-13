@@ -61,8 +61,10 @@ Add this path to your own website. Use both variants so that old and new browser
 
 ```
 Reporting-Endpoints: csp="https://cspscout.example.org/r/<key>"
-Content-Security-Policy-Report-Only: default-src 'self'; report-uri https://cspscout.example.org/r/<key>; report-to csp
+Content-Security-Policy-Report-Only: default-src 'self'; script-src 'self' 'report-sample'; style-src 'self' 'report-sample'; report-uri https://cspscout.example.org/r/<key>; report-to csp
 ```
+
+`'report-sample'` makes the browser include the first 40 characters of blocked inline code, `eval` and Trusted Types sinks in the report. csp-scout shows it as the script sample.
 
 Accepted are `application/csp-report` (report-uri), `application/reports+json` (Reporting API) and `application/json`, up to 256 KB and 100 reports per request. The response is `204`, also for reports that are discarded because of `allowed_hosts`.
 
