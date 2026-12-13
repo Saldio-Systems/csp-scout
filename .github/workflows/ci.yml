@@ -3,7 +3,19 @@ name: CI
 on:
   push:
     branches: [main]
+    paths:
+      - "backend/**"
+      - "frontend/**"
+      - "compose.yaml" # images job builds it
+      - ".env.example" # images job copies it
+      - ".github/workflows/ci.yml"
   pull_request:
+    paths:
+      - "backend/**"
+      - "frontend/**"
+      - "compose.yaml" # images job builds it
+      - ".env.example" # images job copies it
+      - ".github/workflows/ci.yml"
 
 permissions:
   contents: read
