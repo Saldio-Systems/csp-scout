@@ -330,7 +330,8 @@ mod tests {
                 valkey,
                 ingest,
                 live,
-                cookie_secure: false,
+                // Production cookie settings: the tests send raw headers, so no cookie jar drops Secure.
+                cookie_secure: true,
             },
             rx,
         )
@@ -368,6 +369,56 @@ mod tests {
                 .next()
                 .unwrap()
                 .to_owned()
+        }
+    }
+
+    /// Cookie policy for every response: `__Host-Http-` name, Secure, HttpOnly, Path=/, no Domain,
+    /// SameSite set and not None. No allowlist: the app sets no other cookie.
+    fn cookie_policy(head: &str) -> Result<(), String> {
+        for line in head.lines() {
+            let Some((k, v)) = line.split_once(':') else {
+                continue;
+            };
+            if !k.eq_ignore_ascii_case("set-cookie") {
+                continue;
+            }
+            let mut parts = v.split(';').map(str::trim);
+            let name = parts.next().and_then(|c| c.split('=').next()).unwrap_or("");
+            let attrs: Vec<String> = parts.map(|a| a.to_ascii_lowercase()).collect();
+            let has = |a: &str| attrs.iter().any(|x| x == a);
+            let why = if !name.starts_with("__Host-Http-") {
+                "name without __Host-Http- prefix"
+            } else if !has("secure") {
+                "no Secure"
+            } else if !has("httponly") {
+                "no HttpOnly"
+            } else if !has("path=/") {
+                "no Path=/"
+            } else if attrs.iter().any(|a| a.starts_with("domain")) {
+                "Domain set"
+            } else if !attrs.iter().any(|a| a.starts_with("samesite=")) || has("samesite=none") {
+                "SameSite missing or None"
+            } else {
+                continue;
+            };
+            return Err(format!("{why}: {}", v.trim()));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn cookie_policy_rejects_weak_cookies() {
+        let ok = "Set-Cookie: __Host-Http-session=a; Path=/; HttpOnly; SameSite=Strict; Secure";
+        assert_eq!(cookie_policy(ok), Ok(()));
+        for bad in [
+            "Set-Cookie: __Host-Http-session=a; Path=/; HttpOnly; SameSite=Strict",
+            "Set-Cookie: __Host-Http-session=a; Path=/; HttpOnly; SameSite=Strict; Secure; Domain=example.com",
+            "Set-Cookie: session=a; Path=/; HttpOnly; SameSite=Strict; Secure",
+            "set-cookie: __Host-Http-session=a; Path=/; SameSite=Strict; Secure",
+            "Set-Cookie: __Host-Http-session=a; Path=/; HttpOnly; Secure",
+            "Set-Cookie: __Host-Http-session=a; Path=/; HttpOnly; SameSite=None; Secure",
+        ] {
+            assert!(cookie_policy(bad).is_err(), "{bad}");
         }
     }
 
@@ -409,6 +460,9 @@ mod tests {
             .nth(1)
             .and_then(|c| c.parse().ok())
             .unwrap_or(0);
+        if let Err(e) = cookie_policy(head) {
+            panic!("{method} {path}: {e}");
+        }
         Resp {
             status,
             head: head.to_owned(),
@@ -787,8 +841,9 @@ mod tests {
         let r = login(addr, &admin, &admin_pw).await;
         assert_eq!(r.status, 200, "{}", r.body);
         assert!(
-            r.head.contains("HttpOnly") && r.head.contains("SameSite=Strict"),
-            "{}",
+            r.head.contains("__Host-Http-session=")
+                && !r.head.to_ascii_lowercase().contains("max-age"),
+            "session cookie, not persistent: {}",
             r.head
         );
         let admin_c = r.cookie();
@@ -1143,11 +1198,12 @@ mod tests {
         jobs::retention(&db).await.unwrap();
 
         // --- logout ends the session; brute force locks the account
-        assert_eq!(
-            api(addr, "POST", "/api/auth/logout", &viewer_c, Value::Null)
-                .await
-                .status,
-            204
+        let out = api(addr, "POST", "/api/auth/logout", &viewer_c, Value::Null).await;
+        assert_eq!(out.status, 204);
+        assert!(
+            out.head.contains("__Host-Http-session=; Path=/;") && out.head.contains("Max-Age=0"),
+            "logout deletes the cookie: {}",
+            out.head
         );
         assert_eq!(
             api(addr, "GET", "/api/auth/me", &viewer_c, Value::Null)

@@ -171,9 +171,10 @@ impl Auth {
 }
 
 fn cookie_name(secure: bool) -> &'static str {
-    // `__Host-` requires Secure, which browsers only allow on https or localhost.
+    // `__Host-Http-`: the browser enforces Secure, HttpOnly, Path=/ and no Domain. It needs Secure,
+    // which browsers only allow on https or localhost, so plain-http setups get an unprefixed name.
     if secure {
-        "__Host-session"
+        "__Host-Http-session"
     } else {
         "cspscout_session"
     }
@@ -316,10 +317,12 @@ async fn login_failed(s: &AppState, keys: &[String]) {
     }
 }
 
-fn session_cookie(secure: bool, token: &str, max_age: i64) -> HeaderValue {
+/// No Max-Age: the server enforces idle and absolute expiry. An empty token deletes the cookie.
+fn session_cookie(secure: bool, token: &str) -> HeaderValue {
     let sec = if secure { "; Secure" } else { "" };
+    let del = if token.is_empty() { "; Max-Age=0" } else { "" };
     let v = format!(
-        "{}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={max_age}{sec}",
+        "{}={token}; Path=/; HttpOnly; SameSite=Strict{del}{sec}",
         cookie_name(secure)
     );
     HeaderValue::from_str(&v).expect("cookie is ascii")
@@ -400,10 +403,8 @@ pub async fn login(
     audit(&s, id, "auth.login", &username, json!({})).await;
 
     let mut r = Json(me_json(id, &username, Role::parse(&role), must_change)).into_response();
-    r.headers_mut().insert(
-        header::SET_COOKIE,
-        session_cookie(s.cookie_secure, &token, ABSOLUTE.num_seconds()),
-    );
+    r.headers_mut()
+        .insert(header::SET_COOKIE, session_cookie(s.cookie_secure, &token));
     Ok(r)
 }
 
@@ -414,7 +415,7 @@ pub async fn logout(State(s): State<AppState>, auth: Auth) -> ApiResult<Response
         .await?;
     let mut r = StatusCode::NO_CONTENT.into_response();
     r.headers_mut()
-        .insert(header::SET_COOKIE, session_cookie(s.cookie_secure, "", 0));
+        .insert(header::SET_COOKIE, session_cookie(s.cookie_secure, ""));
     Ok(r)
 }
 
@@ -711,13 +712,13 @@ mod tests {
         let t = "a".repeat(64);
         h.insert(
             header::COOKIE,
-            HeaderValue::from_str(&format!("x=1; __Host-session={t}")).unwrap(),
+            HeaderValue::from_str(&format!("x=1; __Host-Http-session={t}")).unwrap(),
         );
         assert_eq!(token_from(&h, true).as_deref(), Some(t.as_str()));
         assert_eq!(token_from(&h, false), None);
         h.insert(
             header::COOKIE,
-            HeaderValue::from_static("__Host-session=../../etc"),
+            HeaderValue::from_static("__Host-Http-session=../../etc"),
         );
         assert_eq!(token_from(&h, true), None);
     }
