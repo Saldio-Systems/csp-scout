@@ -6,7 +6,12 @@ RUN npm ci
 COPY . .
 RUN npm run build && node scripts/csp.mjs .output/public > .output/csp.conf
 
-FROM docker.io/nginxinc/nginx-unprivileged:1.31-alpine@sha256:b5047b9b76845eac124358373c6852377c52e4b05834a47647e955dd91cb8f1e
+# slim: no njs/xslt modules (and their libraries), which this config does not use.
+FROM docker.io/nginxinc/nginx-unprivileged:1.31-alpine-slim@sha256:a8cb0f33d51fa107c96fd2bd3a71aaf564ec131e9d2bdf8700944f0ed8b170d7
+# Upstream rebuilds this base rarely: take the Alpine security fixes released since.
+USER root
+RUN apk upgrade --no-cache
+USER 101
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY headers.conf /etc/nginx/snippets/headers.conf
 COPY --from=build /src/.output/csp.conf /etc/nginx/snippets/csp.conf

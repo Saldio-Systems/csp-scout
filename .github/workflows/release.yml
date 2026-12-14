@@ -135,6 +135,7 @@ jobs:
   images:
     needs: version
     strategy:
+      fail-fast: false # report every image's scan, not only the first failure
       matrix:
         part: [backend, frontend]
         arch: [amd64, arm64]
