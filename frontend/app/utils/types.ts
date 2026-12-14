@@ -100,3 +100,28 @@ export interface Delivery {
   attempts: number; created_at: string; sent_at: string | null; next_attempt_at: string
   http_status: number | null; error: string | null
 }
+
+/** A stored Sentry error event as far as the UI reads it (normalised at ingest, privacy level applied). */
+export interface Frame {
+  filename?: string; abs_path?: string; function?: string; module?: string; lineno?: number; colno?: number
+  context_line?: string; pre_context?: string[]; post_context?: string[]; in_app?: boolean
+}
+export interface Breadcrumb {
+  timestamp?: string; type?: string; category?: string; level?: string; message?: string; data?: Record<string, string>
+}
+export interface StoredEvent {
+  event_id?: string; timestamp?: string; level?: string; platform?: string; message?: string
+  release?: string; environment?: string; dist?: string; transaction?: string; logger?: string
+  exception?: { values: { type?: string; value?: string; stacktrace?: { frames: Frame[] } }[] }
+  breadcrumbs?: { values: Breadcrumb[] }
+  tags?: Record<string, string>
+  contexts?: Record<string, Record<string, unknown>>
+  request?: { url?: string; method?: string; query_string?: string }
+  user?: Record<string, string>
+  sdk?: { name?: string; version?: string }
+}
+export interface EventRow {
+  id: number; event_id: string; received_at: string; level: Level; release: string; environment: string
+  browser: string; os: string; message: string | null
+}
+export interface TagCount { key: string; total: number; values: { value: string; count: number }[] }

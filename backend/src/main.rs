@@ -1526,6 +1526,39 @@ mod tests {
         );
         assert_eq!(patch(id, json!({ "status": "regressed" })).await, 400);
 
+        // Detail view: tag distribution, events newest first, one event by id.
+        let get = |path: String| {
+            let viewer_c = viewer_c.clone();
+            async move { api(addr, "GET", &path, &viewer_c, Value::Null).await }
+        };
+        let detail = get(format!("/api/issues/{id}")).await.json();
+        let release = detail["tags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["key"] == "release")
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(release["total"], 5, "{detail}");
+        assert_eq!(
+            release["values"],
+            json!([{ "value": "shop@2", "count": 3 }, { "value": "shop@1", "count": 2 }])
+        );
+        assert_eq!(detail["samples"], json!([]));
+        let events = get(format!("/api/issues/{id}/events")).await.json();
+        let items = events["items"].as_array().unwrap();
+        assert_eq!(items.len(), 5, "{events}");
+        assert_eq!(items[0]["message"], "x of 5");
+        assert_eq!(items[0]["release"], "shop@2");
+        let later = get(format!("/api/issues/{id}/events?offset=4"))
+            .await
+            .json();
+        assert_eq!(later["items"][0]["message"], "x of 1");
+        let first = get(format!("/api/events/{}", items[4]["id"])).await.json();
+        assert_eq!(first["issue_id"], id);
+        assert_eq!(first["data"]["exception"]["values"][0]["value"], "x of 1");
+        assert_eq!(get("/api/events/0".into()).await.status, 404);
+
         // Priority by hand, assignee set and cleared; viewers may not change anything.
         assert_eq!(patch(id, json!({ "priority": "low" })).await, 204);
         let me: i64 = sqlx::query_scalar("SELECT id FROM users WHERE username = $1")

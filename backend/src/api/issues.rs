@@ -6,13 +6,13 @@ use super::{ApiError, ApiResult, audit};
 use crate::AppState;
 use crate::auth::{Auth, Role};
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use sqlx::{Postgres, QueryBuilder, Row};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 const STATUSES: &[&str] = &["new", "investigating", "resolved", "archived", "regressed"];
 const REPORT_TYPES: &[&str] = &["csp", "error"];
@@ -294,13 +294,26 @@ pub async fn detail(
             .await
         }
     };
-    let (pages, browsers, envs, releases) = tokio::try_join!(
-        top("document_path"),
-        top("browser_version"),
-        top("env"),
-        top("release")
-    )?;
-    let samples: Vec<Value> = sqlx::query(
+    let error = issue.report_type == "error";
+    let (pages, browsers, envs, releases) = if error {
+        Default::default()
+    } else {
+        tokio::try_join!(
+            top("document_path"),
+            top("browser_version"),
+            top("env"),
+            top("release")
+        )?
+    };
+    let tags = if error {
+        tag_distribution(&s, id).await?
+    } else {
+        vec![]
+    };
+    let samples: Vec<Value> = if error {
+        vec![]
+    } else {
+        sqlx::query(
         "SELECT id, received_at, document_path, blocked_uri, sample, browser_version, os, env, release, line_no, column_no
          FROM reports WHERE issue_id = $1 ORDER BY received_at DESC, id DESC LIMIT 10",
     )
@@ -316,7 +329,8 @@ pub async fn detail(
             "release": r.get::<String, _>(8), "line_no": r.get::<Option<i32>, _>(9), "column_no": r.get::<Option<i32>, _>(10),
         })
     })
-    .collect();
+    .collect()
+    };
     let comments: Vec<Value> = sqlx::query(
         "SELECT c.id, c.body, c.created_at, u.username FROM issue_comments c LEFT JOIN users u ON u.id = c.user_id
          WHERE c.issue_id = $1 ORDER BY c.created_at",
@@ -339,8 +353,122 @@ pub async fn detail(
         "issue": issue,
         "history": history.into_iter().map(|(t, n)| json!({ "t": t, "count": n })).collect::<Vec<_>>(),
         "pages": pairs(pages), "browsers": pairs(browsers), "envs": pairs(envs), "releases": pairs(releases),
-        "samples": samples, "comments": comments, "latest_event": latest_event,
+        "samples": samples, "comments": comments, "latest_event": latest_event, "tags": tags,
     })))
+}
+
+/// The newest events this distribution counts; older ones only add weight, not new values.
+const TAG_SAMPLE: i64 = 1000;
+
+/// Top values per tag of an error issue: browser, OS, release and environment from the hot
+/// columns, then the event's own tags.
+async fn tag_distribution(s: &AppState, id: i64) -> ApiResult<Vec<Value>> {
+    // shortcut: counts the newest TAG_SAMPLE events in Rust; a tags table once issues outgrow it.
+    let rows: Vec<(String, String, String, String, Option<Value>)> = sqlx::query_as(
+        "SELECT browser, os, release, environment, data->'tags' FROM events WHERE issue_id = $1
+         ORDER BY received_at DESC, id DESC LIMIT $2",
+    )
+    .bind(id)
+    .bind(TAG_SAMPLE)
+    .fetch_all(&s.db)
+    .await?;
+    Ok(distribution(rows.into_iter().map(|(b, o, r, e, tags)| {
+        let mut pairs = vec![
+            ("browser".to_owned(), b),
+            ("os".into(), o),
+            ("release".into(), r),
+            ("environment".into(), e),
+        ];
+        if let Some(Value::Object(t)) = tags {
+            pairs.extend(
+                t.into_iter()
+                    .filter_map(|(k, v)| Some((k, v.as_str()?.to_owned()))),
+            );
+        }
+        pairs
+    })))
+}
+
+/// `[{key, total, values: [{value, count}]}]`, keys sorted, the 10 most frequent values each.
+fn distribution(events: impl Iterator<Item = Vec<(String, String)>>) -> Vec<Value> {
+    let mut counts: BTreeMap<String, HashMap<String, i64>> = BTreeMap::new();
+    for pairs in events {
+        for (k, v) in pairs.into_iter().filter(|(_, v)| !v.is_empty()) {
+            *counts.entry(k).or_default().entry(v).or_default() += 1;
+        }
+    }
+    counts
+        .into_iter()
+        .map(|(key, values)| {
+            let total: i64 = values.values().sum();
+            let mut values: Vec<(String, i64)> = values.into_iter().collect();
+            values.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            values.truncate(10);
+            let values: Vec<Value> = values
+                .into_iter()
+                .map(|(value, count)| json!({ "value": value, "count": count }))
+                .collect();
+            json!({ "key": key, "total": total, "values": values })
+        })
+        .collect()
+}
+
+const EVENTS_PAGE: i64 = 25;
+
+#[derive(Deserialize)]
+pub struct Page {
+    #[serde(default)]
+    offset: i64,
+}
+
+/// An error issue's events, newest first, `EVENTS_PAGE` at a time.
+pub async fn events(
+    State(s): State<AppState>,
+    _auth: Auth,
+    Path(id): Path<i64>,
+    Query(p): Query<Page>,
+) -> ApiResult<Json<Value>> {
+    let rows = sqlx::query(
+        "SELECT id, event_id, received_at, level, release, environment, browser, os,
+                data->'exception'->'values'->-1->>'value', data->>'message'
+         FROM events WHERE issue_id = $1 ORDER BY received_at DESC, id DESC LIMIT $2 OFFSET $3",
+    )
+    .bind(id)
+    .bind(EVENTS_PAGE)
+    .bind(p.offset.max(0))
+    .fetch_all(&s.db)
+    .await?;
+    let items: Vec<Value> = rows
+        .into_iter()
+        .map(|r| {
+            let message = r.get::<Option<String>, _>(8).or(r.get(9));
+            json!({
+                "id": r.get::<i64, _>(0), "event_id": r.get::<String, _>(1),
+                "received_at": r.get::<DateTime<Utc>, _>(2), "level": r.get::<String, _>(3),
+                "release": r.get::<String, _>(4), "environment": r.get::<String, _>(5),
+                "browser": r.get::<String, _>(6), "os": r.get::<String, _>(7),
+                "message": message,
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "items": items, "page_size": EVENTS_PAGE })))
+}
+
+/// One stored event (privacy level applied at ingest).
+pub async fn event(
+    State(s): State<AppState>,
+    _auth: Auth,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<Value>> {
+    let (issue_id, received_at, data): (i64, DateTime<Utc>, Value) =
+        sqlx::query_as("SELECT issue_id, received_at, data FROM events WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&s.db)
+            .await?
+            .ok_or_else(ApiError::not_found)?;
+    Ok(Json(
+        json!({ "id": id, "issue_id": issue_id, "received_at": received_at, "data": data }),
+    ))
 }
 
 /// A present `null` (unassign) differs from a missing field (leave as is).
@@ -636,4 +764,35 @@ pub async fn comment(
             _ => e.into(),
         })?;
     Ok(StatusCode::CREATED)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tag_distribution_counts_and_ranks_values() {
+        let ev = |pairs: &[(&str, &str)]| {
+            pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect::<Vec<_>>()
+        };
+        let mut events = vec![
+            ev(&[("browser", "Chrome"), ("release", ""), ("page", "cart")]),
+            ev(&[("browser", "Firefox"), ("release", "")]),
+            ev(&[("browser", "Chrome"), ("release", "")]),
+        ];
+        events.extend((0..12).map(|n| ev(&[("n", &n.to_string())])));
+        let d = distribution(events.into_iter());
+        let keys: Vec<&str> = d.iter().map(|t| t["key"].as_str().unwrap()).collect();
+        // Empty values (no release) are not a tag; keys come sorted.
+        assert_eq!(keys, ["browser", "n", "page"]);
+        assert_eq!(d[0]["total"], 3);
+        assert_eq!(d[0]["values"][0], json!({ "value": "Chrome", "count": 2 }));
+        assert_eq!(d[0]["values"][1], json!({ "value": "Firefox", "count": 1 }));
+        // Top 10 values, the total still counts every event.
+        assert_eq!(d[1]["values"].as_array().unwrap().len(), 10);
+        assert_eq!(d[1]["total"], 12);
+    }
 }

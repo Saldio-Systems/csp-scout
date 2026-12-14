@@ -144,6 +144,8 @@ pub fn routes() -> axum::Router<AppState> {
         )
         .route("/api/issues/{id}/comments", post(issues::comment))
         .route("/api/issues/{id}/merge", post(issues::merge))
+        .route("/api/issues/{id}/events", get(issues::events))
+        .route("/api/events/{id}", get(issues::event))
         .route("/api/views", get(views::list).post(views::create))
         .route(
             "/api/views/{id}",
