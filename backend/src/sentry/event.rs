@@ -54,6 +54,8 @@ const STRICT_CONTEXTS: &[(&str, &[&str])] = &[
     ("replay", &["replay_id"]),
 ];
 const MAX_BREADCRUMBS: usize = 100;
+/// Breadcrumb data keys kept under `strict`: what the SDK records for fetch, XHR and navigation.
+const STRICT_BREADCRUMB_DATA: &[&str] = &["url", "from", "to", "method", "status_code"];
 const MAX_TAGS: usize = 50;
 
 pub fn level(v: &Value) -> &'static str {
@@ -166,7 +168,7 @@ pub fn normalize(project_id: i64, raw: &Value, ctx: &Ctx) -> ErrorEvent {
     };
     let crumbs: Vec<Value> = last(crumbs, MAX_BREADCRUMBS)
         .iter()
-        .map(|b| breadcrumb(b, &url))
+        .map(|b| breadcrumb(b, ctx, &url))
         .collect();
     if !crumbs.is_empty() {
         o.insert("breadcrumbs".into(), json!({ "values": crumbs }));
@@ -375,8 +377,11 @@ fn exception(e: &Value, ctx: &Ctx, url: &impl Fn(&Value) -> Option<String>) -> V
 
 fn frame(f: &Value, ctx: &Ctx, url: &impl Fn(&Value) -> Option<String>) -> Value {
     let mut o = Map::new();
+    // A browser filename is the script URL and can carry tokens in its query.
+    let name = &f["filename"];
+    let cleaned = name.as_str().filter(|n| n.contains("://")).and(url(name));
+    put(&mut o, "filename", cleaned.or_else(|| text(name, 512)));
     for key in [
-        "filename",
         "function",
         "module",
         "package",
@@ -412,7 +417,7 @@ fn frame(f: &Value, ctx: &Ctx, url: &impl Fn(&Value) -> Option<String>) -> Value
     Value::Object(o)
 }
 
-fn breadcrumb(b: &Value, url: &impl Fn(&Value) -> Option<String>) -> Value {
+fn breadcrumb(b: &Value, ctx: &Ctx, url: &impl Fn(&Value) -> Option<String>) -> Value {
     let mut o = Map::new();
     if let Some(t) = timestamp(&b["timestamp"]) {
         o.insert("timestamp".into(), json!(t));
@@ -423,7 +428,9 @@ fn breadcrumb(b: &Value, url: &impl Fn(&Value) -> Option<String>) -> Value {
     put(&mut o, "message", text(&b["message"], 1024));
     if let Value::Object(data) = &b["data"] {
         let mut d = Map::new();
-        for (k, v) in data.iter().take(20) {
+        // strict: data is free-form (form input, payloads), so only the SDK's request fields stay.
+        let keep = |k: &str| ctx.identified || STRICT_BREADCRUMB_DATA.contains(&k);
+        for (k, v) in data.iter().filter(|(k, _)| keep(k)).take(20) {
             let v = match k.as_str() {
                 "url" | "from" | "to" => url(v).map(Value::String),
                 _ if v.is_object() || v.is_array() => None,
@@ -478,11 +485,12 @@ mod tests {
             "breadcrumbs": { "values": [
                 { "timestamp": 1797264140.0, "category": "fetch",
                   "data": { "url": "https://api.example.com/u?email=anna@example.com", "status_code": 500,
-                            "nested": { "x": 1 } } }
+                            "nested": { "x": 1 }, "input": "anna" } }
             ] },
             "exception": { "values": [ { "type": "TypeError", "value": "x is undefined",
                 "stacktrace": { "frames": [
                     { "filename": "/node_modules/vue/dist/vue.js", "function": "callWithErrorHandling", "lineno": 9, "in_app": true },
+                    { "filename": "https://shop.example.com/x.js?sig=s3cret", "function": "f", "lineno": 1 },
                     { "filename": "/src/cart.js", "abs_path": "https://shop.example.com/src/cart.js?v=3",
                       "function": "addItem", "lineno": 12, "colno": 4, "vars": { "card": "4111" } }
                 ] } } ] },
@@ -556,9 +564,10 @@ mod tests {
         assert_eq!(e.data["tags"]["n"], "3");
         let frames = &e.data["exception"]["values"][0]["stacktrace"]["frames"];
         assert_eq!(frames[0]["in_app"], false, "vendored code is not in-app");
-        assert_eq!(frames[1]["in_app"], true, "missing in_app counts as in-app");
+        assert_eq!(frames[2]["in_app"], true, "missing in_app counts as in-app");
+        assert_eq!(frames[1]["filename"], "https://shop.example.com/x.js");
         assert_eq!(
-            frames[1]["abs_path"],
+            frames[2]["abs_path"],
             "https://shop.example.com/src/cart.js"
         );
         assert_eq!(e.title, "TypeError: x is undefined");
