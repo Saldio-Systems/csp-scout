@@ -1,6 +1,6 @@
 # 0014. Project-scoped API tokens for sentry-cli uploads
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-14
 
 ## Context
@@ -13,10 +13,12 @@ CSP Scout authenticates people only, with server-side sessions in a cookie ([000
 
 We will add API tokens that are bound to one or more projects and carry the single scope `uploads:write`.
 
-- Admins and analysts create tokens; the token is shown once and stored as SHA-256, like session tokens.
+- Admins and analysts create tokens; the token is shown once and stored as SHA-256, like session tokens. Its format is `sntryu_` + 64 hex, which sentry-cli recognises as a user token.
+- Tokens are checked by their own extractor (`Authorization: Bearer`) on the upload endpoints only; session-authenticated APIs never read the header, and the upload endpoints never read the session cookie.
 - A token can only upload artifacts and debug files for its projects. It cannot read any data and cannot call other API endpoints.
 - Tokens can be revoked, record `last_used_at`, and every create and revoke goes to the audit log.
-- The organization slug in the path is accepted and ignored: CSP Scout has one implicit organization.
+- The organization slug in the path is accepted and ignored: CSP Scout has one implicit organization. `projects` in the assemble request may name a project by slug or id.
+- Only artifact bundles with debug IDs are accepted (`sentry-cli sourcemaps inject`); release-based matching is not supported. Verified with sentry-cli 4.8 (`scripts/sentry-demo`).
 
 ## Consequences
 
