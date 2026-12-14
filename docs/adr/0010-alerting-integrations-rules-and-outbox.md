@@ -1,6 +1,6 @@
 # 0010. Alerting: integrations, alert rules and a transactional outbox
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-14
 
 ## Context
