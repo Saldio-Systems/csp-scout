@@ -86,7 +86,17 @@ CSP Scout accepts the official Sentry SDKs (epic #1, protocol notes in [docs/sen
 Sentry.init({ dsn: "https://<key>@cspscout.example.org/<project id>" })
 ```
 
-So far only the transport is in place: envelopes are authenticated, decompressed (`gzip`, `deflate`, `br`, `zstd`), rate-limited and answered as Sentry does, then dropped. Errors, logs, sessions and the other item types follow in later phases. SDK drop counts from `client_report` show up in `/metrics` (`cspscout_sentry_client_discarded_total`).
+Envelopes are authenticated, decompressed (`gzip`, `deflate`, `br`, `zstd`), rate-limited and answered as Sentry does. Error events become issues next to the CSP issues (grouping: [ADR 0016](docs/adr/0016-error-grouping-v1.md)); logs, sessions and the other item types are accepted and dropped until their phase. SDK drop counts from `client_report` show up in `/metrics` (`cspscout_sentry_client_discarded_total`).
+
+**Source maps.** Create an upload token under **Settings → Upload tokens** (analysts and admins; the token can only upload for its projects and read nothing, [ADR 0014](docs/adr/0014-project-scoped-upload-tokens.md)). Then, after a build with source maps:
+
+```sh
+export SENTRY_URL=https://cspscout.example.org SENTRY_AUTH_TOKEN=sntryu_… SENTRY_ORG=default SENTRY_PROJECT=<project slug>
+npx @sentry/cli sourcemaps inject ./dist
+npx @sentry/cli sourcemaps upload ./dist
+```
+
+Stack frames of later events show the original file, line, function and code. Only bundles with debug IDs count (`inject`, or the Sentry bundler plugins); release-based matching is not supported. Files are kept in the blob store ([ADR 0012](docs/adr/0012-blob-storage-via-object-store.md)): the `blob-data` volume, or an S3-compatible bucket with `S3_BUCKET` and `AWS_*` (see `.env.example`); several backend instances need S3. A map nobody used for 90 days is deleted. `scripts/sentry-demo` is a small app to try it.
 
 CSP reports that go to Sentry today only change the host: `report-uri https://cspscout.example.org/api/<project id>/security/?sentry_key=<key>&sentry_environment=prod` stores them like `/r/<key>` reports (`sentry_environment` and `sentry_release` become `env` and `release`).
 
@@ -229,7 +239,7 @@ docker compose exec -T db pg_restore -U cspscout -d cspscout --clean --if-exists
 docker compose start backend
 ```
 
-Valkey holds only login locks, rate limits and caches, so it needs no backup. Sessions live in the database.
+Valkey holds only login locks, rate limits and caches, so it needs no backup. Sessions live in the database. Uploaded source maps live in the blob store (`blob-data` volume or S3): back it up with the database, or upload the maps again after a restore.
 
 ### Upgrade
 

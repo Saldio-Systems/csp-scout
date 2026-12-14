@@ -1,6 +1,6 @@
 # 0012. Store large binaries through `object_store`, on a local directory or S3
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-14
 
 ## Context
@@ -17,8 +17,9 @@ PostgreSQL is the only store today ([0001](0001-postgresql-and-pgrust-compatible
 
 We will store large binaries through the `object_store` crate (Apache-2.0). By default the store is a local directory (a volume); an S3-compatible bucket is configured by environment variables for deployments with more than one instance. PostgreSQL keeps the metadata and the index (key, size, project, debug ID, last use).
 
-- One key layout per kind: `replays/<project>/<replay_id>/<segment>`, `artifacts/<project>/<debug_id>`, `difs/…`, `attachments/…`.
-- Blobs are written before the referencing row is committed; retention deletes the row first, then the blob. A periodic job removes blobs without a row.
+- One key layout per kind: `replays/<project>/<replay_id>/<segment>`, `artifacts/<project>/<debug_id>/<kind>` (`source_map`, `minified_source`; one blob per file of an uploaded bundle, so symbolication reads only the map it needs), `difs/…`, `attachments/…`. Upload chunks wait under `chunks/<token>/<sha1>` until the bundle is assembled.
+- Configuration: `BLOB_DIR` (default volume `/data/blobs`); `S3_BUCKET` switches to S3, with credentials, region and endpoint from the usual `AWS_*` variables. Empty values count as unset. The S3 client uses `ring`, like the rest of the binary, not `aws-lc-rs`.
+- Blobs are written before the referencing row is committed; retention deletes the row first, then the blob. The hourly retention job removes blobs without a row and chunks never assembled, once they are 24 hours old.
 - Retention: replays 30 days, artifact bundles and debug files 90 days since last use.
 
 ## Consequences

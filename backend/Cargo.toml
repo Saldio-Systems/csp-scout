@@ -8,31 +8,33 @@ publish = false
 [dependencies]
 aes-gcm = "0.11.1"
 argon2 = "0.6"
-axum = "0.8"
+axum = { version = "0.8", features = ["multipart"] }
 base64 = "0.23.1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+flate2 = "1.1.11"
 futures-util = "0.3"
 getrandom = "0.4"
 hmac = "0.13"
+object_store = { version = "0.14.3", default-features = false, features = ["fs", "aws-base", "reqwest", "ring"] }
 redis = { version = "1.8", default-features = false, features = ["tokio-comp", "connection-manager"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha1 = "0.11.0"
 sha2 = "0.11"
+sourcemap = "9.3.2"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-native-roots", "postgres", "migrate", "macros", "json", "chrono"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net", "io-util", "time"] }
 tower-http = { version = "0.6", features = ["decompression-gzip", "decompression-deflate", "decompression-br", "decompression-zstd", "cors"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 url = "2.5"
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 zxcvbn = "3"
 
 [profile.release]
 lto = "thin"
 codegen-units = 1
 strip = true
-
-[dev-dependencies]
-flate2 = "1.1.11"
 

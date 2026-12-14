@@ -91,7 +91,7 @@ const de: typeof en = {
     favorites: 'Favoriten',
   },
   views: { sharedBy: 'geteilt von {owner}', private: 'privat' },
-  settings: { projects: 'Projekte', general: 'Allgemein', alerts: 'Alerts', integrations: 'Integrationen' },
+  settings: { projects: 'Projekte', general: 'Allgemein', alerts: 'Alerts', integrations: 'Integrationen', tokens: 'Upload-Tokens' },
   project: { manage: 'Projekte verwalten', choose: 'Projekt wählen', switch: 'Projekt wechseln' },
   range: {
     last15m: 'Letzte 15 Minuten',
@@ -568,6 +568,22 @@ const de: typeof en = {
     deleteTitle: 'Integration löschen?',
     deleteText: 'Alert-Regeln senden nicht mehr an sie, und ihr Zustellverlauf wird entfernt.',
     delete: 'Löschen',
+  },
+  tokens: {
+    intro: 'Für sentry-cli und die Sentry-Bundler-Plugins: Source Maps hochladen, damit Stacktraces den Originalcode zeigen. Ein Token kann nur für seine Projekte hochladen und keine Daten lesen.',
+    new: 'Neues Token',
+    projects: 'Projekte',
+    created: 'Token erstellt',
+    createdNamed: 'Token „{name}“ erstellt',
+    showOnce: 'Jetzt kopieren: Es wird nicht noch einmal angezeigt.',
+    usage: 'Mit Source Maps bauen, dann in der CI:',
+    empty: 'Noch keine Upload-Tokens.',
+    createdBy: 'von {user}',
+    lastUsed: 'zuletzt benutzt {ago}',
+    neverUsed: 'nie benutzt',
+    revoked: 'Token widerrufen',
+    revokeTitle: 'Token widerrufen?',
+    revokeText: 'Builds, die dieses Token noch verwenden, können keine Source Maps mehr hochladen. Das lässt sich nicht rückgängig machen.',
   },
 }
 

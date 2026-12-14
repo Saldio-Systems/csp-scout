@@ -4,6 +4,7 @@ pub mod admin;
 pub mod alerts;
 pub mod issues;
 pub mod query;
+pub mod tokens;
 pub mod views;
 
 use crate::AppState;
@@ -123,6 +124,8 @@ pub fn routes() -> axum::Router<AppState> {
             get(admin::get_settings).put(admin::put_settings),
         )
         .route("/api/audit", get(admin::list_audit))
+        .route("/api/tokens", get(tokens::list).post(tokens::create))
+        .route("/api/tokens/{id}", axum::routing::delete(tokens::revoke))
         .route("/api/query/kpis", post(query::kpis))
         .route("/api/query/timeseries", post(query::timeseries))
         .route("/api/query/topn", post(query::topn))

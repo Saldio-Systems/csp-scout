@@ -4,8 +4,12 @@
 
 use crate::api::admin::load_settings;
 use crate::api::query::MINUTE_RETENTION_DAYS;
+use crate::blob::Blobs;
 use crate::ingest::Ingest;
-use chrono::{TimeDelta, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
+use futures_util::TryStreamExt;
+use object_store::ObjectStoreExt;
+use object_store::path::Path as BlobPath;
 use sqlx::{PgConnection, PgPool};
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,8 +19,12 @@ const BATCH: i64 = 5000;
 const DELIVERY_RETENTION_DAYS: i64 = 30;
 /// Sentry error events (#18). Their issues stay, as for CSP.
 const EVENT_RETENTION_DAYS: i64 = 90;
+/// Source maps no event has used for this long (ADR 0012).
+const ARTIFACT_RETENTION_DAYS: i64 = 90;
+/// Chunks of an upload that was never assembled, and blobs whose row is gone, after this.
+const ORPHAN_HOURS: i64 = 24;
 
-pub fn spawn(db: PgPool, ingest: Arc<Ingest>) {
+pub fn spawn(db: PgPool, blobs: Blobs, ingest: Arc<Ingest>) {
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(60));
         let mut minutes = 0u64;
@@ -27,7 +35,7 @@ pub fn spawn(db: PgPool, ingest: Arc<Ingest>) {
                 Err(e) => tracing::warn!(error = %e, "settings reload failed"),
             }
             if minutes % 60 == 5
-                && let Err(e) = retention(&db).await
+                && let Err(e) = retention(&db, &blobs).await
             {
                 tracing::warn!(error = %e, "retention run failed");
             }
@@ -36,7 +44,7 @@ pub fn spawn(db: PgPool, ingest: Arc<Ingest>) {
     });
 }
 
-pub async fn retention(db: &PgPool) -> Result<(), sqlx::Error> {
+pub async fn retention(db: &PgPool, blobs: &Blobs) -> Result<(), sqlx::Error> {
     let settings = load_settings(db).await?;
     let mut conn = db.acquire().await?;
     let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
@@ -87,10 +95,12 @@ pub async fn retention(db: &PgPool) -> Result<(), sqlx::Error> {
             .execute(&mut *conn)
             .await?
             .rows_affected();
-        if raw + minute + hour + events + sessions + deliveries > 0 {
+        let artifacts = artifacts(&mut conn, blobs, now).await?;
+        if raw + minute + hour + events + sessions + deliveries + artifacts > 0 {
             tracing::info!(
                 raw,
                 events,
+                artifacts,
                 minute,
                 hour,
                 sessions,
@@ -106,6 +116,72 @@ pub async fn retention(db: &PgPool) -> Result<(), sqlx::Error> {
         .execute(&mut *conn)
         .await?;
     result
+}
+
+/// Unused source maps (row first, then the blob), then blobs no row points to: chunks of
+/// uploads never assembled, and files of a failed assemble. Blob errors are logged and
+/// retried next run.
+async fn artifacts(
+    conn: &mut PgConnection,
+    blobs: &Blobs,
+    now: DateTime<Utc>,
+) -> Result<u64, sqlx::Error> {
+    let gone: Vec<String> =
+        sqlx::query_scalar("DELETE FROM artifacts WHERE last_used_at < $1 RETURNING blob_key")
+            .bind(now - TimeDelta::days(ARTIFACT_RETENTION_DAYS))
+            .fetch_all(&mut *conn)
+            .await?;
+    for key in &gone {
+        if let Err(e) = blobs.delete(&BlobPath::from(key.as_str())).await {
+            tracing::warn!(error = %e, "artifact blob not deleted");
+        }
+    }
+    let old = now - TimeDelta::hours(ORPHAN_HOURS);
+    let listed = |prefix: &'static str| async move {
+        blobs
+            .list(Some(&BlobPath::from(prefix)))
+            .try_filter(|m| std::future::ready(m.last_modified < old))
+            .map_ok(|m| m.location)
+            .try_collect::<Vec<_>>()
+            .await
+    };
+    let (chunks, files) = match tokio::try_join!(listed("chunks"), listed("artifacts")) {
+        Ok(found) => found,
+        Err(e) => {
+            tracing::warn!(error = %e, "blob store not listed");
+            return Ok(gone.len() as u64);
+        }
+    };
+    let mut orphans = chunks;
+    for batch in files.chunks(500) {
+        let keys: Vec<String> = batch.iter().map(ToString::to_string).collect();
+        let mut q = sqlx::QueryBuilder::<sqlx::Postgres>::new(
+            "SELECT blob_key FROM artifacts WHERE blob_key IN (",
+        );
+        let mut sep = q.separated(", ");
+        for k in &keys {
+            sep.push_bind(k.clone());
+        }
+        q.push(")");
+        let known: std::collections::HashSet<String> = q
+            .build_query_scalar()
+            .fetch_all(&mut *conn)
+            .await?
+            .into_iter()
+            .collect();
+        orphans.extend(
+            batch
+                .iter()
+                .filter(|p| !known.contains(p.as_ref()))
+                .cloned(),
+        );
+    }
+    for p in &orphans {
+        if let Err(e) = blobs.delete(p).await {
+            tracing::warn!(error = %e, "orphan blob not deleted");
+        }
+    }
+    Ok((gone.len() + orphans.len()) as u64)
 }
 
 /// Small steps with a pause, so ingest and dashboards keep running during the cleanup:
