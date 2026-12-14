@@ -396,6 +396,13 @@ export default {
     slugHelp: 'a–z, 0–9 and hyphen',
     revokeTitle: 'Revoke key?',
     revokeText: 'Websites that still use this key can no longer send reports. This cannot be undone.',
+    dsn: 'Sentry DSN',
+    dsnHelp: 'For the Sentry SDKs: Sentry.init({ dsn }). CSP reports can also go to /api/{id}/security/?sentry_key=<key>.',
+    privacyLevel: 'Privacy level (Sentry data)',
+    privacyHelp: 'Strict: no e-mail, user name, IP, cookies or request bodies; user IDs only as a hash. Identified: user ID, e-mail and user name are kept. Data stays as stored when switching back.',
+    privacyStrict: 'Strict (default)',
+    privacyIdentified: 'Identified',
+    privacySaved: 'Privacy level saved',
   },
   users: {
     viewerHint: 'Sees everything, changes nothing',

@@ -4,6 +4,8 @@
 
 # CSP Scout
 
+<a href="https://buymeacoffee.com/achimgrolimund"><img src="https://img.buymeacoffee.com/button-api/?text=Buy%20me%20a%20coffee&emoji=%E2%98%95&slug=achimgrolimund&button_colour=FFDD00&font_colour=000000&font_family=Cookie&outline_colour=000000&coffee_colour=ffffff" alt="Buy me a coffee" height="40"></a>
+
 CSP Scout collects, stores and analyzes Content Security Policy reports. It is self-hosted, privacy-friendly and live: you see which scripts, hosts and inline code your policy blocks, spot injected code such as card skimmers or XSS probes as soon as it appears, and triage what needs fixing. Roadmap and status: [PLAN.md](PLAN.md).
 
 The user interface is available in English and German. It starts in your browser's language (English otherwise); change it in the user menu at the bottom of the sidebar.
@@ -75,6 +77,22 @@ Content-Security-Policy-Report-Only: default-src 'self'; script-src 'self' 'repo
 Accepted are `application/csp-report` (report-uri), `application/reports+json` (Reporting API) and `application/json`, up to 256 KB and 100 reports per request. The response is `204`, also for reports that are discarded because of `allowed_hosts`.
 
 Privacy: query strings, credentials and fragments are removed from all stored URLs (`KEEP_QUERY_STRINGS=true` keeps query strings). IP addresses are never stored, only `HMAC(secret key, day, IP)`. The same visitor can be counted within one UTC day, but not across days.
+
+## Sentry SDKs
+
+CSP Scout accepts the official Sentry SDKs (epic #1, protocol notes in [docs/sentry](docs/sentry/README.md)). Copy the DSN of an ingest key from **Settings → Projects** and use it in place of the Sentry DSN:
+
+```js
+Sentry.init({ dsn: "https://<key>@cspscout.example.org/<project id>" })
+```
+
+So far only the transport is in place: envelopes are authenticated, decompressed (`gzip`, `deflate`, `br`, `zstd`), rate-limited and answered as Sentry does, then dropped. Errors, logs, sessions and the other item types follow in later phases. SDK drop counts from `client_report` show up in `/metrics` (`cspscout_sentry_client_discarded_total`).
+
+CSP reports that go to Sentry today only change the host: `report-uri https://cspscout.example.org/api/<project id>/security/?sentry_key=<key>&sentry_environment=prod` stores them like `/r/<key>` reports (`sentry_environment` and `sentry_release` become `env` and `release`).
+
+Limits: 10 MiB per envelope after decompression, `RATE_LIMIT_SENTRY` items per minute per key and data category (default 60 000; above: `429` with `Retry-After` and `X-Sentry-Rate-Limits`), and the per-visitor `RATE_LIMIT_IP` shared with `/r/`.
+
+Each project has a privacy level for Sentry data (admins only, audited, [ADR 0015](docs/adr/0015-per-project-privacy-levels.md)): `strict` (default) or `identified`.
 
 ## Local development
 

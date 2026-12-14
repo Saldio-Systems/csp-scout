@@ -397,6 +397,13 @@ const de: typeof en = {
     slugHelp: 'a–z, 0–9 und Bindestrich',
     revokeTitle: 'Key widerrufen?',
     revokeText: 'Websites, die diesen Key noch verwenden, können keine Reports mehr senden. Das lässt sich nicht rückgängig machen.',
+    dsn: 'Sentry-DSN',
+    dsnHelp: 'Für die Sentry-SDKs: Sentry.init({ dsn }). CSP-Reports können auch an /api/{id}/security/?sentry_key=<Key> gehen.',
+    privacyLevel: 'Datenschutzstufe (Sentry-Daten)',
+    privacyHelp: 'Strikt: keine E-Mail, kein Benutzername, keine IP, keine Cookies oder Request-Bodies; Benutzer-IDs nur als Hash. Identifiziert: Benutzer-ID, E-Mail und Benutzername bleiben erhalten. Beim Zurückschalten bleiben bereits gespeicherte Daten unverändert.',
+    privacyStrict: 'Strikt (Standard)',
+    privacyIdentified: 'Identifiziert',
+    privacySaved: 'Datenschutzstufe gespeichert',
   },
   users: {
     viewerHint: 'Sieht alles, ändert nichts',

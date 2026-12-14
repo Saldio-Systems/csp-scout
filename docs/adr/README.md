@@ -24,10 +24,10 @@ An ADR records one architecture decision: the context that forced it, what we de
 | [0008](0008-hand-written-frontend-api-types.md) | Hand-written frontend API types instead of a generated client | Accepted |
 | [0009](0009-own-i18n-composable.md) | Own small i18n helper instead of @nuxtjs/i18n | Accepted |
 | [0010](0010-alerting-integrations-rules-and-outbox.md) | Alerting: integrations, alert rules and a transactional outbox | Proposed |
-| [0011](0011-sentry-envelope-ingest-in-the-same-binary.md) | Sentry envelope ingest in the same binary, with per-family queues | Proposed |
+| [0011](0011-sentry-envelope-ingest-in-the-same-binary.md) | Sentry envelope ingest in the same binary, with per-family queues | Accepted |
 | [0012](0012-blob-storage-via-object-store.md) | Store large binaries through `object_store`, on a local directory or S3 | Proposed |
 | [0013](0013-unified-issue-model-and-lifecycle.md) | One issue model for CSP and Sentry, error events in their own table | Proposed |
 | [0014](0014-project-scoped-upload-tokens.md) | Project-scoped API tokens for sentry-cli uploads | Proposed |
-| [0015](0015-per-project-privacy-levels.md) | Per-project privacy levels for Sentry data | Proposed |
+| [0015](0015-per-project-privacy-levels.md) | Per-project privacy levels for Sentry data | Accepted |
 | [0016](0016-error-grouping-v1.md) | Error grouping v1 after Sentry's stack-trace rules, versioned per issue | Proposed |
 | [0017](0017-logs-spans-and-sessions-in-postgresql.md) | Logs, spans and sessions in PostgreSQL | Proposed |

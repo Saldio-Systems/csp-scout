@@ -5,6 +5,7 @@ mod db;
 mod enrich;
 mod ingest;
 mod jobs;
+mod sentry;
 mod spread;
 mod stream;
 mod valkey;
@@ -29,6 +30,7 @@ pub struct AppState {
     pub db: PgPool,
     pub valkey: ConnectionManager,
     pub ingest: Arc<ingest::Ingest>,
+    pub sentry: Arc<sentry::Stats>,
     pub live: stream::Live,
     pub alerts: Arc<alerts::Config>,
     /// `__Host-` cookie with Secure (default). Set COOKIE_SECURE=false only for plain-http test setups.
@@ -97,6 +99,7 @@ async fn main() {
         db,
         valkey,
         ingest,
+        sentry: Arc::default(),
         live,
         alerts,
         cookie_secure,
@@ -132,6 +135,8 @@ fn app(state: AppState) -> Router {
                 .options(ingest::preflight)
                 .layer(DefaultBodyLimit::max(ingest::BODY_LIMIT)),
         )
+        // Sentry SDKs (ADR 0011): own CORS, decompression and body limit, no API headers.
+        .merge(sentry::routes())
         // Not routed by Envoy: only reachable inside the container network (Prometheus).
         .route("/metrics", get(metrics))
         .layer(middleware::from_fn(request_log))
@@ -253,6 +258,16 @@ async fn metrics(State(s): State<AppState>) -> ([(header::HeaderName, &'static s
         "# HELP cspscout_flush_seconds_total Time spent writing batches\n# TYPE cspscout_flush_seconds_total counter\ncspscout_flush_seconds_total {:.6}\n",
         st.flush_micros.load(Relaxed) as f64 / 1e6
     );
+    out += "# HELP cspscout_sentry_items_total Sentry envelope items received, by data category\n# TYPE cspscout_sentry_items_total counter\n";
+    for (category, v) in s.sentry.items.lock().unwrap().iter() {
+        out += &format!("cspscout_sentry_items_total{{category=\"{category}\"}} {v}\n");
+    }
+    out += "# HELP cspscout_sentry_client_discarded_total Items the SDKs dropped, from their client reports\n# TYPE cspscout_sentry_client_discarded_total counter\n";
+    for ((reason, category), v) in s.sentry.discarded.lock().unwrap().iter() {
+        out += &format!(
+            "cspscout_sentry_client_discarded_total{{reason=\"{reason}\",category=\"{category}\"}} {v}\n"
+        );
+    }
     out += &format!(
         "# HELP cspscout_queue_depth Reports waiting for the writer\n# TYPE cspscout_queue_depth gauge\ncspscout_queue_depth {}\n",
         s.ingest.queue_depth()
@@ -324,6 +339,7 @@ mod tests {
             strip_query: true,
             ip_limit: 10_000,
             key_limit: 10_000,
+            sentry_limit: 10_000,
             writers: 1,
         };
         let (ingest, mut rx) = ingest::Ingest::new(b"test-secret".to_vec(), cfg);
@@ -334,6 +350,7 @@ mod tests {
                 db,
                 valkey,
                 ingest,
+                sentry: Arc::default(),
                 live,
                 alerts: Arc::new(alerts::Config::new(
                     Some([9; 32]),
@@ -788,6 +805,325 @@ mod tests {
         assert_eq!(regressed, 1);
 
         writer.abort();
+        sqlx::query("DELETE FROM projects WHERE id = $1")
+            .bind(project)
+            .execute(&db)
+            .await
+            .unwrap();
+    }
+
+    fn gzip(data: &[u8]) -> Vec<u8> {
+        use std::io::Write;
+        let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        e.write_all(data).unwrap();
+        e.finish().unwrap()
+    }
+
+    /// Sentry SDK endpoints (#17): real browser SDK envelopes, compression, auth, rate limits,
+    /// and CSP reports via `/security/` ending up as issues.
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL/pgrust and Valkey"]
+    async fn sentry_end_to_end() {
+        let (db, valkey) = deps().await;
+        let (project, key) = new_project(&db).await;
+        let (st, rx) = state(db.clone(), valkey.clone());
+        let writer = tokio::spawn(ingest::writer::run(
+            rx,
+            db.clone(),
+            valkey.clone(),
+            st.ingest.clone(),
+        ));
+        let addr = spawn(st).await;
+        let auth = format!(
+            "sentry_version=7&sentry_key={key}&sentry_client=sentry.javascript.browser%2F11.27.0"
+        );
+        let path = format!("/api/{project}/envelope/?{auth}");
+        let event: &[u8] = include_bytes!("../tests/fixtures/sentry-browser-event.envelope");
+        // What the browser SDK sends (captured): text/plain, auth in the query, from another origin.
+        let browser = [
+            ("Content-Type", "text/plain;charset=UTF-8"),
+            ("Origin", "https://shop.example.com"),
+        ];
+        let id = "1808dddabd284e4caa58090f4b5edcb0";
+        let with = |extra: (&'static str, &'static str)| [browser[0], browser[1], extra];
+
+        let r = send(addr, "POST", &path, &browser, event).await;
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert_eq!(r.json()["id"], id);
+        let head = r.head.to_ascii_lowercase();
+        assert!(head.contains("access-control-allow-origin: *"), "{head}");
+        assert!(
+            head.contains("access-control-expose-headers") && head.contains("x-sentry-rate-limits"),
+            "{head}"
+        );
+        for fixture in [
+            &include_bytes!("../tests/fixtures/sentry-browser-session.envelope")[..],
+            include_bytes!("../tests/fixtures/sentry-browser-client-report.envelope"),
+        ] {
+            assert_eq!(
+                send(addr, "POST", &path, &browser, fixture).await.status,
+                200
+            );
+        }
+
+        // Compression: gzip is decoded, `UTF-8` is ignored, a zip bomb hits the limit after decoding.
+        let r = send(
+            addr,
+            "POST",
+            &path,
+            &with(("Content-Encoding", "gzip")),
+            &gzip(event),
+        )
+        .await;
+        assert_eq!(
+            (r.status, r.json()["id"].as_str()),
+            (200, Some(id)),
+            "{}",
+            r.body
+        );
+        let r = send(
+            addr,
+            "POST",
+            &path,
+            &with(("Content-Encoding", "UTF-8")),
+            event,
+        )
+        .await;
+        assert_eq!(r.status, 200, "{}", r.body);
+        let bomb = gzip(&vec![b'\n'; sentry::BODY_LIMIT * 2]);
+        assert!(bomb.len() < 100_000);
+        let r = send(
+            addr,
+            "POST",
+            &path,
+            &with(("Content-Encoding", "gzip")),
+            &bomb,
+        )
+        .await;
+        assert_eq!(r.status, 413);
+
+        // CORS preflight for SDKs that send auth or encoding headers.
+        let pre = send(
+            addr,
+            "OPTIONS",
+            &path,
+            &[
+                ("Origin", "https://shop.example.com"),
+                ("Access-Control-Request-Method", "POST"),
+                (
+                    "Access-Control-Request-Headers",
+                    "x-sentry-auth,content-encoding",
+                ),
+            ],
+            b"",
+        )
+        .await;
+        let head = pre.head.to_ascii_lowercase();
+        assert!(
+            pre.status == 200 && head.contains("x-sentry-auth"),
+            "{head}"
+        );
+
+        // Auth: wrong project, two sources, unknown key, none; tunnel via the envelope `dsn`.
+        let xsa = format!("Sentry sentry_version=7, sentry_key={key}");
+        let other = format!("/api/{}/envelope/?{auth}", project + 1_000_000);
+        let r = send(addr, "POST", &other, &browser, event).await;
+        assert_eq!(r.status, 403);
+        assert!(
+            r.head
+                .to_ascii_lowercase()
+                .contains("x-sentry-error: project id does not match")
+        );
+        let r = send(
+            addr,
+            "POST",
+            &path,
+            &[browser[0], ("X-Sentry-Auth", &xsa)],
+            event,
+        )
+        .await;
+        assert_eq!(r.status, 400);
+        assert!(
+            r.head
+                .to_ascii_lowercase()
+                .contains("x-sentry-error: multiple authorization payloads")
+        );
+        let unknown =
+            format!("/api/{project}/envelope/?sentry_key=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
+        assert_eq!(
+            send(addr, "POST", &unknown, &browser, event).await.status,
+            403
+        );
+        let bare = format!("/api/{project}/envelope/");
+        assert_eq!(send(addr, "POST", &bare, &browser, event).await.status, 400);
+        let tunneled = format!(
+            "{{\"dsn\":\"https://{key}@scout.test/{project}\"}}\n{{\"type\":\"event\"}}\n{{}}\n"
+        );
+        let r = send(addr, "POST", &bare, &browser, tunneled.as_bytes()).await;
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert_eq!(
+            send(addr, "POST", &path, &browser, b"not an envelope")
+                .await
+                .status,
+            400
+        );
+
+        // Deprecated /store/ with the X-Sentry-Auth header.
+        let store = format!("/api/{project}/store/");
+        let body = format!("{{\"event_id\":\"{id}\",\"message\":\"hi\"}}");
+        let r = send(
+            addr,
+            "POST",
+            &store,
+            &[("X-Sentry-Auth", &xsa)],
+            body.as_bytes(),
+        )
+        .await;
+        assert_eq!(
+            (r.status, r.json()["id"].as_str()),
+            (200, Some(id)),
+            "{}",
+            r.body
+        );
+
+        // The API next to the Sentry routes still answers as the API (no session: 401).
+        assert_eq!(
+            send(addr, "GET", "/api/projects", &[], b"").await.status,
+            401
+        );
+
+        // CSP to Sentry's security endpoint: same pipeline as /r/, environment from the query.
+        let sec = format!(
+            "/api/{project}/security/?sentry_key={key}&sentry_environment=prod&sentry_release=2.0"
+        );
+        let r = send(
+            addr,
+            "POST",
+            &sec,
+            &[("Content-Type", "application/csp-report")],
+            include_bytes!("../tests/fixtures/chrome-legacy-host.json"),
+        )
+        .await;
+        assert_eq!(r.status, 200, "{}", r.body);
+        let sql = "SELECT count(*) FROM reports WHERE project_id = $1 AND env = 'prod' AND release = '2.0' AND tags = '{}'::jsonb";
+        assert_eq!(wait_for(&db, sql, project, 1).await, 1);
+        let issues = "SELECT count(*) FROM issues WHERE project_id = $1 AND blocked_host = 'evil.example.net'";
+        assert_eq!(wait_for(&db, issues, project, 1).await, 1);
+
+        // client_report outcomes and item categories in /metrics.
+        let m = send(addr, "GET", "/metrics", &[], b"").await.body;
+        assert!(
+            m.contains("cspscout_sentry_client_discarded_total{reason=\"before_send\",category=\"error\"} 2"),
+            "{m}"
+        );
+        assert!(
+            m.contains("cspscout_sentry_items_total{category=\"session\"}"),
+            "{m}"
+        );
+
+        // Flood: the key's error window is full (this and the next minute, so no boundary race).
+        let minute = chrono::Utc::now().timestamp() / 60;
+        let mut conn = valkey.clone();
+        for m in [minute, minute + 1] {
+            let k = format!("rl:s:{key}:error:{m}");
+            let _: () = redis::pipe()
+                .set(&k, 1_000_000)
+                .expire(&k, 120)
+                .ignore()
+                .query_async(&mut conn)
+                .await
+                .unwrap();
+        }
+        let r = send(addr, "POST", &path, &browser, event).await;
+        assert_eq!(r.status, 429, "{}", r.body);
+        let header = |name: &str| {
+            r.head
+                .lines()
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.eq_ignore_ascii_case(name).then(|| v.trim().to_owned())
+                })
+                .unwrap_or_default()
+        };
+        let retry: u64 = header("retry-after")
+            .parse()
+            .expect("Retry-After in seconds");
+        assert!((1..=60).contains(&retry));
+        assert_eq!(header("x-sentry-rate-limits"), format!("{retry}:error:key"));
+        // Other categories of the same key are not limited.
+        let session = include_bytes!("../tests/fixtures/sentry-browser-session.envelope");
+        assert_eq!(
+            send(addr, "POST", &path, &browser, session).await.status,
+            200
+        );
+
+        writer.abort();
+        sqlx::query("DELETE FROM projects WHERE id = $1")
+            .bind(project)
+            .execute(&db)
+            .await
+            .unwrap();
+    }
+
+    /// Privacy level per project (ADR 0015): admins only, validated, audited.
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL/pgrust and Valkey"]
+    async fn privacy_level_admin_only_and_audited() {
+        let (db, valkey) = deps().await;
+        let (project, _) = new_project(&db).await;
+        let addr = spawn(state(db.clone(), valkey).0).await;
+        let (admin, pw) = new_user(&db, "admin", false).await;
+        let (analyst, apw) = new_user(&db, "analyst", false).await;
+        let admin = login(addr, &admin, &pw).await.cookie();
+        let analyst = login(addr, &analyst, &apw).await.cookie();
+        let path = format!("/api/projects/{project}");
+
+        let level = || async {
+            sqlx::query_scalar::<_, String>("SELECT privacy_level FROM projects WHERE id = $1")
+                .bind(project)
+                .fetch_one(&db)
+                .await
+                .unwrap()
+        };
+        assert_eq!(level().await, "strict");
+        let set = |v: &'static str| json!({ "privacy_level": v });
+        assert_eq!(
+            api(addr, "PATCH", &path, &analyst, set("identified"))
+                .await
+                .status,
+            403
+        );
+        assert_eq!(
+            api(addr, "PATCH", &path, &admin, set("everything"))
+                .await
+                .status,
+            400
+        );
+        assert_eq!(
+            api(addr, "PATCH", &path, &admin, set("identified"))
+                .await
+                .status,
+            204
+        );
+        assert_eq!(level().await, "identified");
+        // Other updates keep it.
+        let r = api(addr, "PATCH", &path, &admin, json!({ "name": "Renamed" })).await;
+        assert_eq!(r.status, 204);
+        assert_eq!(level().await, "identified");
+        let listed = api(addr, "GET", "/api/projects", &analyst, Value::Null)
+            .await
+            .json();
+        let ours = listed["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == project)
+            .unwrap()
+            .clone();
+        assert_eq!(ours["privacy_level"], "identified");
+        let audited = "SELECT count(*) FROM audit_log WHERE action = 'project.update' AND target = $1::text AND details->>'privacy_level' = 'identified'";
+        assert_eq!(wait_for(&db, audited, project, 1).await, 1);
+
         sqlx::query("DELETE FROM projects WHERE id = $1")
             .bind(project)
             .execute(&db)

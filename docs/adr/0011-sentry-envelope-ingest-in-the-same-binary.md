@@ -1,6 +1,6 @@
 # 0011. Sentry envelope ingest in the same binary, with per-family queues
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-14
 
 ## Context

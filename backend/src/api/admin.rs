@@ -18,6 +18,7 @@ pub struct ProjectRow {
     slug: String,
     name: String,
     allowed_hosts: Vec<String>,
+    privacy_level: String,
     created_at: DateTime<Utc>,
     archived_at: Option<DateTime<Utc>>,
 }
@@ -35,7 +36,7 @@ pub struct KeyRow {
 /// Every role sees the projects (project switcher); only admins see the ingest keys.
 pub async fn list_projects(State(s): State<AppState>, auth: Auth) -> ApiResult<Json<Value>> {
     let projects: Vec<ProjectRow> = sqlx::query_as(
-        "SELECT id, slug, name, allowed_hosts, created_at, archived_at FROM projects ORDER BY archived_at NULLS FIRST, name",
+        "SELECT id, slug, name, allowed_hosts, privacy_level, created_at, archived_at FROM projects ORDER BY archived_at NULLS FIRST, name",
     )
     .fetch_all(&s.db)
     .await?;
@@ -135,6 +136,7 @@ pub struct ProjectUpdate {
     name: Option<String>,
     allowed_hosts: Option<Vec<String>>,
     archived: Option<bool>,
+    privacy_level: Option<String>,
 }
 
 pub async fn update_project(
@@ -150,15 +152,23 @@ pub async fn update_project(
         .as_deref()
         .map(str::trim)
         .filter(|n| !n.is_empty() && n.len() <= 120);
+    if b.privacy_level
+        .as_deref()
+        .is_some_and(|l| !matches!(l, "strict" | "identified"))
+    {
+        return Err(ApiError::bad_request("privacy_level: strict or identified"));
+    }
     let n = sqlx::query(
         "UPDATE projects SET name = COALESCE($2, name), allowed_hosts = COALESCE($3, allowed_hosts),
-           archived_at = CASE WHEN $4 IS NULL THEN archived_at WHEN $4 THEN COALESCE(archived_at, now()) ELSE NULL END
+           archived_at = CASE WHEN $4 IS NULL THEN archived_at WHEN $4 THEN COALESCE(archived_at, now()) ELSE NULL END,
+           privacy_level = COALESCE($5, privacy_level)
          WHERE id = $1",
     )
     .bind(id)
     .bind(name)
     .bind(&hosts)
     .bind(b.archived)
+    .bind(&b.privacy_level)
     .execute(&s.db)
     .await?
     .rows_affected();
@@ -171,7 +181,7 @@ pub async fn update_project(
         auth.user_id,
         "project.update",
         id,
-        json!({ "name": name, "allowed_hosts": hosts, "archived": b.archived }),
+        json!({ "name": name, "allowed_hosts": hosts, "archived": b.archived, "privacy_level": b.privacy_level }),
     )
     .await;
     Ok(StatusCode::NO_CONTENT)

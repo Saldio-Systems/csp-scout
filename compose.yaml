@@ -51,6 +51,7 @@ services:
       KEEP_QUERY_STRINGS: ${KEEP_QUERY_STRINGS:-false}
       RATE_LIMIT_IP: ${RATE_LIMIT_IP:-}
       RATE_LIMIT_KEY: ${RATE_LIMIT_KEY:-}
+      RATE_LIMIT_SENTRY: ${RATE_LIMIT_SENTRY:-}
       INGEST_WRITERS: ${INGEST_WRITERS:-}
       # Alerting: key for integration secrets, link target in messages, cap per integration and hour.
       SECRETS_KEY: ${SECRETS_KEY:-}
