@@ -31,6 +31,12 @@ The screenshots show 14 days of generated demo data for `shop.example.com`, `www
 | Database | PostgreSQL 18 (default) or pgrust | – |
 | Cache and realtime | Valkey | – |
 
+How a CSP report travels from the browser into the database:
+
+![A CSP report: accepted by the ingest handler, queued, written by a batch writer in one PostgreSQL transaction, then picked up by the alert dispatcher](docs/diagrams/ingest-flow.gif)
+
+The diagram source is [`docs/diagrams/ingest-flow.sequence.json`](docs/diagrams/ingest-flow.sequence.json) (rendered with Archify).
+
 Why it is built this way: [Architecture Decision Records](docs/adr/README.md).
 
 ## Quickstart (everything in containers)
