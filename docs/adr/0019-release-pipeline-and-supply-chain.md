@@ -17,7 +17,7 @@ We will build every release from a `release` branch into a draft GitHub Release.
 - **Notes:** the draft starts with GitHub's generated list of merged PRs, which the maintainer rewrites for operators. The published Releases are the changelog. There is no `CHANGELOG.md` and no commit-message convention.
 - **Release assets:** static musl binaries for x86_64 and aarch64 (with mimalloc, because musl's allocator serializes threads), the frontend as a tarball, one SPDX SBOM per artifact and image, `SHA256SUMS`, and Sigstore build provenance for every file.
 - **Images:** `ghcr.io/saldio-systems/csp-scout-{backend,frontend}` for amd64 and arm64, each built natively on its own runner and merged by digest. The draft run pushes them under `sha-<commit>` only, after Trivy found no fixable CRITICAL or HIGH vulnerability. Publishing adds `X.Y.Z`, `X.Y`, `X` (from 1.0 on) and, for stable versions, `latest` to the same digest. BuildKit attaches the SBOM and `mode=max` provenance, and `attest-build-provenance` adds a signed attestation.
-- **Hardening:** distroless `cc` nonroot (backend) and nginx-unprivileged (frontend). Base images are pinned by digest and actions by commit SHA, and Dependabot keeps them current. Every job gets least-privilege `permissions`. Binaries are built with `cargo auditable`, so the SBOM and scanners see every crate, including inside the image.
+- **Hardening:** the backend image holds the same static musl binary on distroless `static` nonroot, with no libc or OpenSSL in the image. The frontend runs on nginx-unprivileged `alpine-slim` with `apk upgrade` applied. Base images are pinned by digest and actions by commit SHA, and Dependabot keeps them current. Every job gets least-privilege `permissions`. Binaries are built with `cargo auditable`, so the SBOM and scanners see every crate, including inside the image.
 
 ## Consequences
 
@@ -31,4 +31,5 @@ We will build every release from a `release` branch into a draft GitHub Release.
 - **Tag push as the trigger** – simpler, but the tag and images exist before the notes are written, and a failed build leaves a tag behind.
 - **QEMU multi-arch builds on one runner** – simple, but a Rust release build under emulation is many times slower. Native arm64 runners are free for public repositories.
 - **glibc binaries** – faster allocator, but they need a glibc at least as new as the build runner's. A static musl binary with mimalloc runs on any Linux.
+- **glibc binary on distroless `cc`** for the image – the first release run failed its Trivy gate on fixable HIGH vulnerabilities in the base image's libc6 and libssl3, which the binary does not need (rustls). On distroless `static` those packages are gone, and the image shrinks from 46 to 17 MB.
 - **Docker Hub, macOS/Windows binaries, crates.io/npm** – not needed now (out of scope in #37).
