@@ -1,10 +1,14 @@
 //! Sentry SDK endpoints (ADR 0011, protocol notes in `docs/sentry/README.md`).
 //!
-//! Phase 0: auth, decompression, CORS, rate limits and responses as the SDKs expect them.
-//! CSP reports sent to `/security/` go through the normal CSP pipeline; every envelope item
-//! is counted and dropped until its phase stores it (errors: #18).
+//! Auth, decompression, CORS, rate limits and responses as the SDKs expect them.
+//! Error events go through `pipeline` (#18), CSP reports sent to `/security/` through the
+//! normal CSP pipeline; other envelope items are counted and dropped until their phase
+//! stores them (logs: #19, …).
 
 pub mod envelope;
+pub mod event;
+pub mod grouping;
+pub mod pipeline;
 
 use crate::AppState;
 use crate::enrich::truncate;
@@ -314,7 +318,7 @@ pub async fn envelope(
     };
     let dsn = env.header.get("dsn").and_then(Value::as_str);
     let creds = credentials(&headers, query.as_deref(), dsn);
-    let (_project, reporter, key) = match authorize(&s, &project_id, creds, &headers, peer).await {
+    let (project, reporter, key) = match authorize(&s, &project_id, creds, &headers, peer).await {
         Ok(a) => a,
         Err(r) => return r,
     };
@@ -331,11 +335,16 @@ pub async fn envelope(
             _ => *counts.entry(cat).or_default() += 1,
         }
     }
-    let limited = limited(&s, &reporter, &key, &counts).await;
+    let mut limited = limited(&s, &reporter, &key, &counts).await;
     if !limited.is_empty() {
         s.ingest.stats.rejected_rate.fetch_add(1, Relaxed);
     }
-    // Phase 0: items are counted, not stored (errors: #18, logs: #19, …).
+    if !limited.contains(&"error") {
+        let events = env.items.iter().filter(|i| i.ty == "event");
+        if !queue_events(&s, &project, events.map(|i| i.payload)) {
+            limited.push("error");
+        }
+    }
     respond(
         event_id(env.header.get("event_id")),
         counts.len(),
@@ -358,7 +367,7 @@ pub async fn store(
         return error(StatusCode::BAD_REQUEST, "event is not a JSON object");
     };
     let creds = credentials(&headers, query.as_deref(), None);
-    let (_project, reporter, key) = match authorize(&s, &project_id, creds, &headers, peer).await {
+    let (project, reporter, key) = match authorize(&s, &project_id, creds, &headers, peer).await {
         Ok(a) => a,
         Err(r) => return r,
     };
@@ -367,11 +376,32 @@ pub async fn store(
         _ => "error",
     };
     *s.sentry.items.lock().unwrap().entry(cat).or_default() += 1;
-    let limited = limited(&s, &reporter, &key, &BTreeMap::from([(cat, 1)])).await;
+    let mut limited = limited(&s, &reporter, &key, &BTreeMap::from([(cat, 1)])).await;
     if !limited.is_empty() {
         s.ingest.stats.rejected_rate.fetch_add(1, Relaxed);
+    } else if cat == "error" && !queue_events(&s, &project, [&body[..]].into_iter()) {
+        limited.push("error");
     }
     respond(event_id(event.get("event_id")), 1, &limited, window_left())
+}
+
+/// Hands event payloads to the error pipeline. False when its queue is full, which the SDK
+/// learns as a rate limit for `error` (ADR 0011).
+fn queue_events<'a>(
+    s: &AppState,
+    project: &ingest::Project,
+    payloads: impl Iterator<Item = &'a [u8]>,
+) -> bool {
+    let received_at = Utc::now();
+    payloads.into_iter().all(|p| {
+        let raw = pipeline::Raw {
+            project_id: project.id,
+            identified: project.identified,
+            received_at,
+            payload: p.to_vec(),
+        };
+        s.errors.push(raw).is_ok()
+    })
 }
 
 /// CSP reports in Sentry's report-uri format (`/security/?sentry_key=…`), stored like `/r/` reports.

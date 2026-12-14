@@ -62,6 +62,8 @@ impl Config {
 pub struct Project {
     pub id: i64,
     pub allowed_hosts: Vec<String>,
+    /// Privacy level `identified` (ADR 0015); otherwise `strict`.
+    pub identified: bool,
 }
 
 /// Lookup result (None = unknown key) and when it was fetched.
@@ -115,14 +117,20 @@ impl Ingest {
         {
             return Ok(p.clone());
         }
-        let row: Option<(i64, Vec<String>)> = sqlx::query_as(
-            "SELECT p.id, p.allowed_hosts FROM ingest_keys k JOIN projects p ON p.id = k.project_id
+        let row: Option<(i64, Vec<String>, bool)> = sqlx::query_as(
+            "SELECT p.id, p.allowed_hosts, p.privacy_level = 'identified' FROM ingest_keys k JOIN projects p ON p.id = k.project_id
              WHERE k.key = $1 AND k.revoked_at IS NULL AND p.archived_at IS NULL",
         )
         .bind(key)
         .fetch_optional(db)
         .await?;
-        let project = row.map(|(id, allowed_hosts)| Arc::new(Project { id, allowed_hosts }));
+        let project = row.map(|(id, allowed_hosts, identified)| {
+            Arc::new(Project {
+                id,
+                allowed_hosts,
+                identified,
+            })
+        });
         let mut keys = self.keys.lock().unwrap();
         // shortcut: the whole cache is dropped past 10k keys (random-key floods); use an LRU if that shows up in profiles.
         if keys.len() > 10_000 {

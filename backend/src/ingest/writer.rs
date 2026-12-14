@@ -7,7 +7,8 @@ use chrono::{DateTime, Utc};
 use redis::aio::ConnectionManager;
 use serde::Serialize;
 use sqlx::{PgPool, Postgres, QueryBuilder, Transaction};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
@@ -30,14 +31,15 @@ pub struct Summary {
     pub issue_ids: HashMap<(i64, Vec<u8>), i64>,
 }
 
-#[derive(Serialize, Debug)]
+/// An issue that is new or regressed in this batch, for the outbox, the stream and the toasts.
+#[derive(Serialize, Debug, Clone)]
 pub struct NewIssue {
     pub id: i64,
     pub project_id: i64,
-    pub directive: String,
-    pub blocked_kind: &'static str,
-    pub blocked_host: String,
-    pub document_host: String,
+    pub report_type: &'static str,
+    pub title: String,
+    pub culprit: String,
+    pub level: String,
 }
 
 /// Runs until every sender is gone (server shut down), then writes what is left.
@@ -49,63 +51,62 @@ pub async fn run(
 ) {
     let mut buf = Vec::with_capacity(BATCH);
     loop {
-        // Wait for the first report, then collect for at most FLUSH_EVERY.
-        if rx.recv_many(&mut buf, BATCH).await == 0 {
-            return;
+        let open = collect(&mut rx, &mut buf, BATCH).await;
+        if !buf.is_empty() {
+            write(&db, &valkey, &buf, &stats.stats).await;
+            buf.clear();
         }
-        let deadline = tokio::time::Instant::now() + FLUSH_EVERY;
-        let mut open = true;
-        while buf.len() < BATCH {
-            let room = BATCH - buf.len();
-            let more = rx.recv_many(&mut buf, room);
-            match tokio::time::timeout_at(deadline, more).await {
-                Ok(0) => {
-                    open = false;
-                    break;
-                }
-                Ok(_) => {}
-                Err(_) => break,
-            }
-        }
-        write(&db, &valkey, &buf, &stats.stats).await;
-        buf.clear();
         if !open {
             return;
         }
     }
 }
 
-/// Retries until the batch is stored. Only data the database refuses outright
-/// (SQLSTATE class 22/23) is dropped, because retrying it can never succeed.
-async fn write(db: &PgPool, valkey: &ConnectionManager, batch: &[Violation], stats: &super::Stats) {
-    use std::sync::atomic::Ordering::Relaxed;
+/// Waits for the first item, then collects for at most FLUSH_EVERY or up to `max` items.
+/// Returns false once every sender is gone.
+pub async fn collect<T>(rx: &mut mpsc::Receiver<T>, buf: &mut Vec<T>, max: usize) -> bool {
+    if rx.recv_many(buf, max).await == 0 {
+        return false;
+    }
+    let deadline = tokio::time::Instant::now() + FLUSH_EVERY;
+    while buf.len() < max {
+        let room = max - buf.len();
+        match tokio::time::timeout_at(deadline, rx.recv_many(buf, room)).await {
+            Ok(0) => return false,
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    true
+}
+
+/// Retries `flush` until the batch is stored. Only data the database refuses outright
+/// (SQLSTATE class 22/23) is dropped (None), because retrying it can never succeed.
+pub async fn retry_flush<F, Fut>(
+    what: &str,
+    n: usize,
+    errors: &AtomicU64,
+    mut flush: F,
+) -> Option<Summary>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<Summary, sqlx::Error>>,
+{
     let mut delay = Duration::from_millis(500);
     loop {
-        let started = std::time::Instant::now();
-        match flush(db, batch).await {
-            Ok(summary) => {
-                stats.written.fetch_add(batch.len() as u64, Relaxed);
-                stats.flushes.fetch_add(1, Relaxed);
-                stats
-                    .flush_micros
-                    .fetch_add(started.elapsed().as_micros() as u64, Relaxed);
-                tracing::debug!(reports = batch.len(), took = ?started.elapsed(), "batch written");
-                publish(valkey, &summary).await;
-                crate::spread::record(valkey, batch, &summary.issue_ids).await;
-                return;
-            }
+        match flush().await {
+            Ok(summary) => return Some(summary),
             Err(sqlx::Error::Database(e))
                 if e.code()
                     .is_some_and(|c| c.starts_with("22") || c.starts_with("23")) =>
             {
-                stats.write_errors.fetch_add(1, Relaxed);
-                stats.dropped.fetch_add(batch.len() as u64, Relaxed);
-                tracing::error!(error = %e, reports = batch.len(), "batch rejected by the database, dropped");
-                return;
+                errors.fetch_add(1, Relaxed);
+                tracing::error!(error = %e, rows = n, "{what} batch rejected by the database, dropped");
+                return None;
             }
             Err(e) => {
-                stats.write_errors.fetch_add(1, Relaxed);
-                tracing::warn!(error = %e, reports = batch.len(), retry_in = ?delay, "batch write failed, retrying");
+                errors.fetch_add(1, Relaxed);
+                tracing::warn!(error = %e, rows = n, retry_in = ?delay, "{what} batch write failed, retrying");
                 tokio::time::sleep(delay).await;
                 delay = (delay * 2).min(Duration::from_secs(10));
             }
@@ -113,10 +114,38 @@ async fn write(db: &PgPool, valkey: &ConnectionManager, batch: &[Violation], sta
     }
 }
 
+async fn write(db: &PgPool, valkey: &ConnectionManager, batch: &[Violation], stats: &super::Stats) {
+    let started = std::time::Instant::now();
+    let Some(summary) = retry_flush("report", batch.len(), &stats.write_errors, || {
+        flush(db, batch)
+    })
+    .await
+    else {
+        stats.dropped.fetch_add(batch.len() as u64, Relaxed);
+        return;
+    };
+    stats.written.fetch_add(batch.len() as u64, Relaxed);
+    stats.flushes.fetch_add(1, Relaxed);
+    stats
+        .flush_micros
+        .fetch_add(started.elapsed().as_micros() as u64, Relaxed);
+    tracing::debug!(reports = batch.len(), took = ?started.elapsed(), "batch written");
+    publish(valkey, &summary).await;
+    crate::spread::record(valkey, batch, &summary.issue_ids).await;
+}
+
 pub async fn flush(db: &PgPool, batch: &[Violation]) -> Result<Summary, sqlx::Error> {
+    let releases = batch
+        .iter()
+        .map(|v| (v.project_id, v.release.as_str(), v.received_at));
+    let releases = upsert_releases(db, releases).await?;
     let mut tx = db.begin().await?;
     let mut summary = Summary::default();
-    let issue_ids = upsert_issues(&mut tx, batch, &mut summary).await?;
+    let keys = batch
+        .iter()
+        .map(|v| (v.project_id, v.fingerprint.as_slice()));
+    let alias = aliases(&mut tx, keys).await?;
+    let issue_ids = upsert_issues(&mut tx, batch, &alias, &releases, &mut summary).await?;
     insert_reports(&mut tx, batch, &issue_ids).await?;
     upsert_rollup(&mut tx, "rollup_minute", 60, batch).await?;
     upsert_rollup(&mut tx, "rollup_hour", 3600, batch).await?;
@@ -131,8 +160,154 @@ pub async fn flush(db: &PgPool, batch: &[Violation]) -> Result<Summary, sqlx::Er
     Ok(summary)
 }
 
-/// id, project_id, fingerprint, report_count, regressed_at
-type UpsertedIssue = (i64, i64, Vec<u8>, i64, Option<DateTime<Utc>>);
+/// What an upsert returns: the issue and its lifecycle before this batch.
+#[derive(sqlx::FromRow)]
+pub struct Upserted {
+    pub id: i64,
+    pub project_id: i64,
+    pub fingerprint: Vec<u8>,
+    pub report_count: i64,
+    #[sqlx(flatten)]
+    pub state: IssueState,
+}
+
+pub const RETURNING: &str =
+    " RETURNING id, project_id, fingerprint, report_count, status, resolved_at,
+    resolved_next_release, archived_until, archived_until_count";
+
+#[derive(sqlx::FromRow, Debug, Clone, Default)]
+pub struct IssueState {
+    pub status: String,
+    pub resolved_at: Option<DateTime<Utc>>,
+    pub resolved_next_release: bool,
+    pub archived_until: Option<DateTime<Utc>>,
+    pub archived_until_count: Option<i64>,
+}
+
+/// Whether a batch reopens the issue (ADR 0013): a resolved issue on any event, or in
+/// "next release" mode only for a release first seen after the resolve; an archived issue once
+/// its time or event count is reached. `total` is the report count including this batch.
+pub fn regresses(
+    st: &IssueState,
+    total: i64,
+    last: DateTime<Utc>,
+    newest_release: Option<DateTime<Utc>>,
+) -> bool {
+    match st.status.as_str() {
+        "resolved" if st.resolved_next_release => newest_release
+            .zip(st.resolved_at)
+            .is_some_and(|(seen, resolved)| seen > resolved),
+        "resolved" => true,
+        "archived" => {
+            st.archived_until.is_some_and(|u| last >= u)
+                || st.archived_until_count.is_some_and(|c| total >= c)
+        }
+        _ => false,
+    }
+}
+
+pub async fn mark_regressed(
+    tx: &mut Transaction<'_, Postgres>,
+    ids: &[i64],
+    at: DateTime<Utc>,
+) -> Result<(), sqlx::Error> {
+    for chunk in ids.chunks(CHUNK) {
+        let mut q = QueryBuilder::<Postgres>::new(
+            "UPDATE issues SET status = 'regressed', regressed_at = ",
+        );
+        q.push_bind(at).push(
+            ", archived_at = NULL, archived_until = NULL, archived_until_count = NULL
+             WHERE id IN (",
+        );
+        let mut sep = q.separated(", ");
+        for id in chunk {
+            sep.push_bind(*id);
+        }
+        q.push(")");
+        q.build().execute(&mut **tx).await?;
+    }
+    Ok(())
+}
+
+/// Hashes merged into another issue → that issue's own fingerprint (`issue_hashes`, ADR 0013).
+/// Empty unless someone merged issues of these projects.
+pub async fn aliases<'a>(
+    tx: &mut Transaction<'_, Postgres>,
+    keys: impl Iterator<Item = (i64, &'a [u8])>,
+) -> Result<HashMap<(i64, Vec<u8>), Vec<u8>>, sqlx::Error> {
+    let keys: BTreeSet<(i64, &[u8])> = keys.collect();
+    let projects: BTreeSet<i64> = keys.iter().map(|k| k.0).collect();
+    let mut out = HashMap::new();
+    let all: Vec<&(i64, &[u8])> = keys.iter().collect();
+    for chunk in all.chunks(CHUNK) {
+        let mut q = QueryBuilder::<Postgres>::new(
+            "SELECT h.project_id, h.hash, i.fingerprint FROM issue_hashes h
+             JOIN issues i ON i.id = h.issue_id WHERE h.project_id IN (",
+        );
+        let mut sep = q.separated(", ");
+        for p in &projects {
+            sep.push_bind(*p);
+        }
+        q.push(") AND h.hash IN (");
+        let mut sep = q.separated(", ");
+        for (_, hash) in chunk {
+            sep.push_bind(*hash);
+        }
+        q.push(")");
+        let rows: Vec<(i64, Vec<u8>, Vec<u8>)> = q.build_query_as().fetch_all(&mut **tx).await?;
+        for (project, hash, target) in rows {
+            if keys.contains(&(project, hash.as_slice())) {
+                out.insert((project, hash), target);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Upserts (project, release, seen at) and returns when each release was first seen.
+/// Own short transaction: every flush touches the same few release rows, and holding their
+/// locks until the batch commits serialized all writers (CSP flush time +45 % in loadgen).
+pub async fn upsert_releases<'a>(
+    db: &PgPool,
+    seen: impl Iterator<Item = (i64, &'a str, DateTime<Utc>)>,
+) -> Result<HashMap<(i64, String), DateTime<Utc>>, sqlx::Error> {
+    // (project, release) → (first, last) seen in this batch.
+    type Span = (DateTime<Utc>, DateTime<Utc>);
+    let mut agg: BTreeMap<(i64, &str), Span> = BTreeMap::new();
+    for (p, r, at) in seen.filter(|(_, r, _)| !r.is_empty()) {
+        let e = agg.entry((p, r)).or_insert((at, at));
+        e.0 = e.0.min(at);
+        e.1 = e.1.max(at);
+    }
+    let rows: Vec<_> = agg.into_iter().collect();
+    let mut out = HashMap::new();
+    if rows.is_empty() {
+        return Ok(out);
+    }
+    let mut tx = db.begin().await?;
+    for chunk in rows.chunks(CHUNK) {
+        let mut q = QueryBuilder::<Postgres>::new(
+            "INSERT INTO releases (project_id, version, first_seen, last_seen) ",
+        );
+        q.push_values(chunk, |mut b, ((p, r), (first, last))| {
+            b.push_bind(*p)
+                .push_bind(*r)
+                .push_bind(*first)
+                .push_bind(*last);
+        });
+        q.push(
+            " ON CONFLICT (project_id, version) DO UPDATE SET
+                first_seen = LEAST(releases.first_seen, EXCLUDED.first_seen),
+                last_seen = GREATEST(releases.last_seen, EXCLUDED.last_seen)
+              RETURNING project_id, version, first_seen",
+        );
+        let returned: Vec<(i64, String, DateTime<Utc>)> =
+            q.build_query_as().fetch_all(&mut *tx).await?;
+        out.extend(returned.into_iter().map(|(p, r, f)| ((p, r), f)));
+    }
+    tx.commit().await?;
+    Ok(out)
+}
 
 struct Agg {
     count: i64,
@@ -169,63 +344,107 @@ fn aggregate<'a, K: Ord, I: IntoIterator<Item = K>>(
     m.into_iter().map(|(k, (v, a))| (k, v, a)).collect()
 }
 
+/// `{directive} blocked {host or kind}`, as the alerts always described a CSP issue.
+fn csp_title(v: &Violation) -> String {
+    let what = if v.blocked_host.is_empty() {
+        v.blocked_kind
+    } else {
+        v.blocked_host.as_str()
+    };
+    format!("{} blocked {what}", v.directive)
+}
+
 async fn upsert_issues(
     tx: &mut Transaction<'_, Postgres>,
     batch: &[Violation],
+    alias: &HashMap<(i64, Vec<u8>), Vec<u8>>,
+    releases: &HashMap<(i64, String), DateTime<Utc>>,
     summary: &mut Summary,
 ) -> Result<HashMap<(i64, Vec<u8>), i64>, sqlx::Error> {
-    let rows = aggregate(batch, |v| [(v.project_id, v.fingerprint.as_slice())]);
+    // A merged fingerprint counts for the issue it was merged into.
+    let target = |v: &Violation| -> Vec<u8> {
+        alias
+            .get(&(v.project_id, v.fingerprint.clone()))
+            .cloned()
+            .unwrap_or_else(|| v.fingerprint.clone())
+    };
+    let mut newest: HashMap<(i64, Vec<u8>), DateTime<Utc>> = HashMap::new();
+    for v in batch {
+        if let Some(seen) = releases.get(&(v.project_id, v.release.clone())) {
+            let e = newest.entry((v.project_id, target(v))).or_insert(*seen);
+            *e = (*e).max(*seen);
+        }
+    }
+    let rows = aggregate(batch, |v| [(v.project_id, target(v))]);
     let mut ids = HashMap::with_capacity(rows.len());
+    let mut regressed = vec![];
+    let mut latest = None;
     for chunk in rows.chunks(CHUNK) {
         let mut q = QueryBuilder::<Postgres>::new(
             "INSERT INTO issues (project_id, fingerprint, directive, blocked_kind, blocked_host,
-             document_host, source_file, first_seen, last_seen, report_count) ",
+             document_host, source_file, title, culprit, first_seen, last_seen, report_count,
+             first_release, last_release) ",
         );
-        q.push_values(chunk, |mut b, (_, v, a)| {
+        q.push_values(chunk, |mut b, ((_, fp), v, a)| {
             b.push_bind(v.project_id)
-                .push_bind(&v.fingerprint)
+                .push_bind(fp)
                 .push_bind(&v.directive)
                 .push_bind(v.blocked_kind)
                 .push_bind(&v.blocked_host)
                 .push_bind(&v.document_host)
                 .push_bind(&v.source_file)
+                .push_bind(csp_title(v))
+                .push_bind(&v.document_host)
                 .push_bind(a.first)
                 .push_bind(a.last)
-                .push_bind(a.count);
+                .push_bind(a.count)
+                .push_bind(&v.release)
+                .push_bind(&v.release);
         });
-        // A resolved issue that fires again is a regression.
         q.push(
             " ON CONFLICT (project_id, fingerprint) DO UPDATE SET
                 first_seen = LEAST(issues.first_seen, EXCLUDED.first_seen),
                 last_seen = GREATEST(issues.last_seen, EXCLUDED.last_seen),
                 report_count = issues.report_count + EXCLUDED.report_count,
-                status = CASE WHEN issues.status = 'resolved' THEN 'regressed' ELSE issues.status END,
-                regressed_at = CASE WHEN issues.status = 'resolved' THEN EXCLUDED.last_seen
-                                    ELSE issues.regressed_at END
-              RETURNING id, project_id, fingerprint, report_count, regressed_at",
+                first_release = CASE WHEN issues.first_release = '' THEN EXCLUDED.first_release
+                                     ELSE issues.first_release END,
+                last_release = CASE WHEN EXCLUDED.last_release = '' THEN issues.last_release
+                                    ELSE EXCLUDED.last_release END",
         );
-        let returned: Vec<UpsertedIssue> = q.build_query_as().fetch_all(&mut **tx).await?;
-        for (id, project_id, fp, total, regressed_at) in returned {
-            let Ok(i) = chunk.binary_search_by(|(k, _, _)| k.cmp(&(project_id, fp.as_slice())))
-            else {
+        q.push(RETURNING);
+        let returned: Vec<Upserted> = q.build_query_as().fetch_all(&mut **tx).await?;
+        for u in returned {
+            let key = (u.project_id, u.fingerprint);
+            let Ok(i) = chunk.binary_search_by(|(k, _, _)| k.cmp(&key)) else {
                 continue;
             };
             let (_, v, a) = &chunk[i];
-            let issue = || NewIssue {
-                id,
-                project_id,
-                directive: v.directive.clone(),
-                blocked_kind: v.blocked_kind,
-                blocked_host: v.blocked_host.clone(),
-                document_host: v.document_host.clone(),
+            let issue = NewIssue {
+                id: u.id,
+                project_id: u.project_id,
+                report_type: "csp",
+                title: csp_title(v),
+                culprit: v.document_host.clone(),
+                level: "warning".into(),
             };
             // The row holds exactly this batch's count only if the batch created it.
-            if total == a.count {
-                summary.new_issues.push(issue());
-            } else if regressed_at == Some(a.last) {
-                summary.regressed_issues.push(issue());
+            if u.report_count == a.count {
+                summary.new_issues.push(issue);
+            } else if regresses(&u.state, u.report_count, a.last, newest.get(&key).copied()) {
+                regressed.push(u.id);
+                latest = latest.max(Some(a.last));
+                summary.regressed_issues.push(issue);
             }
-            ids.insert((project_id, fp), id);
+            ids.insert(key, u.id);
+        }
+    }
+    if let Some(at) = latest {
+        mark_regressed(tx, &regressed, at).await?;
+    }
+    // Reports and visitor estimates look issues up by their own fingerprint.
+    for ((project, fp), to) in alias {
+        if let Some(id) = ids.get(&(*project, to.clone())).copied() {
+            ids.insert((*project, fp.clone()), id);
         }
     }
     Ok(ids)
@@ -406,7 +625,7 @@ async fn upsert_dim_values(
 
 /// Outbox for alerting (ADR 0010): written in the batch transaction, so an event is stored
 /// exactly when its reports are.
-async fn insert_alert_events(
+pub async fn insert_alert_events(
     tx: &mut Transaction<'_, Postgres>,
     summary: &Summary,
     new_hosts: &[(i64, String)],
@@ -473,7 +692,7 @@ async fn upsert_policies(
 }
 
 /// Best effort: the data is already stored, the live view only misses one update.
-async fn publish(valkey: &ConnectionManager, summary: &Summary) {
+pub async fn publish(valkey: &ConnectionManager, summary: &Summary) {
     let msg = serde_json::to_string(summary).expect("summary serialises");
     let mut conn = valkey.clone();
     let cmd = redis::cmd("PUBLISH").arg(CHANNEL).arg(msg).to_owned();

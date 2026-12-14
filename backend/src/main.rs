@@ -31,6 +31,8 @@ pub struct AppState {
     pub valkey: ConnectionManager,
     pub ingest: Arc<ingest::Ingest>,
     pub sentry: Arc<sentry::Stats>,
+    /// Queue of the Sentry error pipeline (#18).
+    pub errors: sentry::pipeline::Queue,
     pub live: stream::Live,
     pub alerts: Arc<alerts::Config>,
     /// `__Host-` cookie with Secure (default). Set COOKIE_SECURE=false only for plain-http test setups.
@@ -62,7 +64,10 @@ async fn main() {
         deps = async { tokio::join!(db::connect(), valkey::connect(&valkey_url)) } => deps,
         _ = shutdown() => return,
     };
-    let secret = db::reporter_secret(&db).await.expect("reporter secret");
+    let secret = db::secret(&db, "reporter_secret")
+        .await
+        .expect("reporter secret");
+    let user_secret = db::secret(&db, "user_secret").await.expect("user secret");
     db::ensure_default_project(&db)
         .await
         .expect("default project");
@@ -86,6 +91,14 @@ async fn main() {
             ))
         })
         .collect();
+    let (errors, error_task) = sentry::pipeline::spawn(
+        db.clone(),
+        valkey.clone(),
+        sentry::pipeline::Config {
+            strip_query: ingest.cfg.strip_query,
+            user_secret,
+        },
+    );
     jobs::spawn(db.clone(), ingest.clone());
     let alerts = Arc::new(alerts::Config::from_env());
     alerts::dispatch::spawn(db.clone(), alerts.clone());
@@ -100,6 +113,7 @@ async fn main() {
         valkey,
         ingest,
         sentry: Arc::default(),
+        errors,
         live,
         alerts,
         cookie_secure,
@@ -111,10 +125,10 @@ async fn main() {
     .with_graceful_shutdown(shutdown())
     .await
     .expect("server error");
-    // The router (and with it the queue sender) is gone: the writer stores what is left and ends.
+    // The router (and with it the queue senders) is gone: the writers store what is left and end.
     if tokio::time::timeout(
         Duration::from_secs(15),
-        futures_util::future::join_all(writers),
+        futures_util::future::join_all(writers.into_iter().chain([error_task])),
     )
     .await
     .is_err()
@@ -268,6 +282,31 @@ async fn metrics(State(s): State<AppState>) -> ([(header::HeaderName, &'static s
             "cspscout_sentry_client_discarded_total{{reason=\"{reason}\",category=\"{category}\"}} {v}\n"
         );
     }
+    let ev = &s.errors.stats;
+    out += &c(
+        "cspscout_sentry_events_accepted_total",
+        "Sentry error events queued for processing",
+        ev.accepted.load(Relaxed),
+    );
+    out += &c(
+        "cspscout_sentry_events_written_total",
+        "Sentry error events stored",
+        ev.written.load(Relaxed),
+    );
+    out += &c(
+        "cspscout_sentry_events_dropped_total",
+        "Sentry error events lost: queue full, too large, invalid or refused by the database",
+        ev.dropped.load(Relaxed),
+    );
+    out += &c(
+        "cspscout_sentry_event_write_errors_total",
+        "Failed Sentry event batch writes",
+        ev.write_errors.load(Relaxed),
+    );
+    out += &format!(
+        "# HELP cspscout_sentry_event_queue_depth Sentry error events waiting for processing\n# TYPE cspscout_sentry_event_queue_depth gauge\ncspscout_sentry_event_queue_depth {}\n",
+        s.errors.depth()
+    );
     out += &format!(
         "# HELP cspscout_queue_depth Reports waiting for the writer\n# TYPE cspscout_queue_depth gauge\ncspscout_queue_depth {}\n",
         s.ingest.queue_depth()
@@ -345,12 +384,21 @@ mod tests {
         let (ingest, mut rx) = ingest::Ingest::new(b"test-secret".to_vec(), cfg);
         let rx = rx.pop().unwrap();
         let (live, _) = tokio::sync::broadcast::channel(16);
+        let (errors, _) = sentry::pipeline::spawn(
+            db.clone(),
+            valkey.clone(),
+            sentry::pipeline::Config {
+                strip_query: true,
+                user_secret: b"test-user-secret".to_vec(),
+            },
+        );
         (
             AppState {
                 db,
                 valkey,
                 ingest,
                 sentry: Arc::default(),
+                errors,
                 live,
                 alerts: Arc::new(alerts::Config::new(
                     Some([9; 32]),
@@ -1010,6 +1058,25 @@ mod tests {
         let issues = "SELECT count(*) FROM issues WHERE project_id = $1 AND blocked_host = 'evil.example.net'";
         assert_eq!(wait_for(&db, issues, project, 1).await, 1);
 
+        // Error events (#18): the fixture three times (plain, gzip, `UTF-8`), the tunneled `{}`
+        // and the /store/ message become issues and events.
+        let events = "SELECT count(*) FROM events WHERE project_id = $1";
+        assert_eq!(wait_for(&db, events, project, 5).await, 5);
+        let fixture = "SELECT report_count FROM issues WHERE project_id = $1 AND report_type = 'error'
+            AND title = 'Error: fixture error' AND level = 'error' AND priority = 'high'
+            AND grouping_version = 1 AND last_release = 'fixture@1.0.0' AND platform = 'javascript'";
+        assert_eq!(wait_for(&db, fixture, project, 3).await, 3);
+        let others = "SELECT count(*) FROM issues WHERE project_id = $1 AND report_type = 'error'
+            AND title IN ('<unlabeled event>', 'hi')";
+        assert_eq!(wait_for(&db, others, project, 2).await, 2);
+        let release =
+            "SELECT count(*) FROM releases WHERE project_id = $1 AND version = 'fixture@1.0.0'";
+        assert_eq!(wait_for(&db, release, project, 1).await, 1);
+        let stored = "SELECT count(*) FROM events WHERE project_id = $1 AND browser = 'Chrome'
+            AND environment = 'test' AND data->'exception'->'values'->0->>'value' = 'fixture error'
+            AND data->'request'->'headers' IS NULL";
+        assert_eq!(wait_for(&db, stored, project, 3).await, 3);
+
         // client_report outcomes and item categories in /metrics.
         let m = send(addr, "GET", "/metrics", &[], b"").await.body;
         assert!(
@@ -1020,6 +1087,7 @@ mod tests {
             m.contains("cspscout_sentry_items_total{category=\"session\"}"),
             "{m}"
         );
+        assert!(m.contains("cspscout_sentry_events_written_total 5"), "{m}");
 
         // Flood: the key's error window is full (this and the next minute, so no boundary race).
         let minute = chrono::Utc::now().timestamp() / 60;
@@ -1056,6 +1124,294 @@ mod tests {
             send(addr, "POST", &path, &browser, session).await.status,
             200
         );
+
+        writer.abort();
+        sqlx::query("DELETE FROM projects WHERE id = $1")
+            .bind(project)
+            .execute(&db)
+            .await
+            .unwrap();
+    }
+
+    fn error_envelope(ty: &str, value: &str, function: &str, release: &str) -> Vec<u8> {
+        let event = json!({
+            "level": "error", "platform": "javascript", "release": release,
+            "user": { "id": "u-1", "email": "anna@example.com" },
+            "exception": { "values": [{ "type": ty, "value": value, "stacktrace": { "frames": [
+                { "filename": "app/cart.js", "function": function, "lineno": 3, "in_app": true }
+            ] } }] }
+        });
+        format!("{{}}\n{{\"type\":\"event\"}}\n{event}\n").into_bytes()
+    }
+
+    /// Lifecycle for every issue type (ADR 0013) through the API: resolve in next release,
+    /// archive until N more events, priority, assignee and merge (errors and CSP).
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL/pgrust and Valkey"]
+    async fn issue_lifecycle_end_to_end() {
+        let (db, valkey) = deps().await;
+        let (project, key) = new_project(&db).await;
+        let (st, rx) = state(db.clone(), valkey.clone());
+        let writer = tokio::spawn(ingest::writer::run(
+            rx,
+            db.clone(),
+            valkey.clone(),
+            st.ingest.clone(),
+        ));
+        let addr = spawn(st).await;
+        let (analyst, pw) = new_user(&db, "analyst", false).await;
+        let (viewer, vpw) = new_user(&db, "viewer", false).await;
+        let cookie = login(addr, &analyst, &pw).await.cookie();
+        let viewer_c = login(addr, &viewer, &vpw).await.cookie();
+        let path = format!("/api/{project}/envelope/?sentry_key={key}");
+        let post = |body: Vec<u8>| {
+            let path = path.clone();
+            async move {
+                let r = send(
+                    addr,
+                    "POST",
+                    &path,
+                    &[("Content-Type", "text/plain")],
+                    &body,
+                )
+                .await;
+                assert_eq!(r.status, 200, "{}", r.body);
+            }
+        };
+        let count = |n: i64| {
+            let db = db.clone();
+            async move {
+                let sql = "SELECT count(*) FROM events WHERE project_id = $1";
+                assert_eq!(wait_for(&db, sql, project, n).await, n);
+            }
+        };
+        let status = |id: i64| {
+            let db = db.clone();
+            async move {
+                sqlx::query_scalar::<_, String>("SELECT status FROM issues WHERE id = $1")
+                    .bind(id)
+                    .fetch_one(&db)
+                    .await
+                    .unwrap()
+            }
+        };
+        let patch = |id: i64, body: Value| {
+            let cookie = cookie.clone();
+            async move {
+                api(addr, "PATCH", &format!("/api/issues/{id}"), &cookie, body)
+                    .await
+                    .status
+            }
+        };
+
+        post(error_envelope("TypeError", "x of 1", "addItem", "shop@1")).await;
+        count(1).await;
+        let list = api(
+            addr,
+            "POST",
+            "/api/issues",
+            &viewer_c,
+            json!({ "project": project, "report_type": "error", "level": ["error"] }),
+        )
+        .await
+        .json();
+        assert_eq!(list["items"].as_array().unwrap().len(), 1, "{list}");
+        let item = &list["items"][0];
+        assert_eq!(item["title"], "TypeError: x of <int>");
+        assert_eq!(item["culprit"], "app/cart.js in addItem");
+        assert_eq!(item["reporters"], 1, "users affected");
+        let id = item["id"].as_i64().unwrap();
+        // Strict project: the e-mail never reaches the database.
+        let leaked: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM events WHERE project_id = $1 AND data::text LIKE '%anna%'",
+        )
+        .bind(project)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(leaked, 0);
+
+        // Resolved in the next release: the same release does not reopen it, a new one does.
+        assert_eq!(
+            patch(id, json!({ "status": "resolved", "next_release": true })).await,
+            204
+        );
+        post(error_envelope("TypeError", "x of 2", "addItem", "shop@1")).await;
+        count(2).await;
+        assert_eq!(status(id).await, "resolved");
+        post(error_envelope("TypeError", "x of 3", "addItem", "shop@2")).await;
+        count(3).await;
+        assert_eq!(status(id).await, "regressed");
+
+        // Archived until two more events.
+        assert_eq!(
+            patch(id, json!({ "status": "archived", "archive_count": 2 })).await,
+            204
+        );
+        post(error_envelope("TypeError", "x of 4", "addItem", "shop@2")).await;
+        count(4).await;
+        assert_eq!(status(id).await, "archived");
+        post(error_envelope("TypeError", "x of 5", "addItem", "shop@2")).await;
+        count(5).await;
+        assert_eq!(status(id).await, "regressed");
+        assert_eq!(
+            patch(
+                id,
+                json!({ "status": "archived", "archive_until": "2000-01-01T00:00:00Z" })
+            )
+            .await,
+            400
+        );
+        assert_eq!(patch(id, json!({ "status": "regressed" })).await, 400);
+
+        // Priority by hand, assignee set and cleared; viewers may not change anything.
+        assert_eq!(patch(id, json!({ "priority": "low" })).await, 204);
+        let me: i64 = sqlx::query_scalar("SELECT id FROM users WHERE username = $1")
+            .bind(&analyst)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(patch(id, json!({ "assignee_id": me })).await, 204);
+        assert_eq!(patch(id, json!({ "assignee_id": -1 })).await, 400);
+        let mine = api(
+            addr,
+            "POST",
+            "/api/issues",
+            &cookie,
+            json!({ "project": project, "assigned_to_me": true }),
+        )
+        .await
+        .json();
+        assert_eq!(mine["items"][0]["id"], id);
+        assert_eq!(mine["items"][0]["priority"], "low");
+        assert_eq!(patch(id, json!({ "assignee_id": null })).await, 204);
+        let row: (String, bool, Option<i64>) = sqlx::query_as(
+            "SELECT priority, priority_manual, assignee_id FROM issues WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(row, ("low".into(), true, None));
+        let r = api(
+            addr,
+            "PATCH",
+            &format!("/api/issues/{id}"),
+            &viewer_c,
+            json!({ "priority": "high" }),
+        )
+        .await;
+        assert_eq!(r.status, 403);
+        let people = api(addr, "GET", "/api/issues/assignees", &viewer_c, Value::Null)
+            .await
+            .json();
+        assert!(
+            people
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["username"] == analyst.as_str())
+        );
+
+        // Merge: another bug joins the first; its next event counts there.
+        post(error_envelope("RangeError", "bad", "checkout", "shop@2")).await;
+        count(6).await;
+        let other: i64 = sqlx::query_scalar(
+            "SELECT id FROM issues WHERE project_id = $1 AND title = 'RangeError: bad'",
+        )
+        .bind(project)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        let r = api(
+            addr,
+            "POST",
+            &format!("/api/issues/{id}/merge"),
+            &cookie,
+            json!({ "ids": [other] }),
+        )
+        .await;
+        assert_eq!(r.status, 200, "{}", r.body);
+        post(error_envelope("RangeError", "bad", "checkout", "shop@2")).await;
+        count(7).await;
+        let issues: Vec<(i64, i64)> =
+            sqlx::query_as("SELECT id, report_count FROM issues WHERE project_id = $1")
+                .bind(project)
+                .fetch_all(&db)
+                .await
+                .unwrap();
+        assert_eq!(issues, vec![(id, 7)]);
+
+        // CSP issues merge too: the merged fingerprint keeps landing on the target.
+        for body in [
+            &include_bytes!("../tests/fixtures/chrome-legacy-host.json")[..],
+            include_bytes!("../tests/fixtures/chrome-legacy-inline.json"),
+        ] {
+            let r = send(
+                addr,
+                "POST",
+                &format!("/r/{key}"),
+                &[("Content-Type", "application/csp-report")],
+                body,
+            )
+            .await;
+            assert_eq!(r.status, 204);
+        }
+        let csp = "SELECT count(*) FROM issues WHERE project_id = $1 AND report_type = 'csp'";
+        assert_eq!(wait_for(&db, csp, project, 2).await, 2);
+        let ids: Vec<i64> = sqlx::query_scalar(
+            "SELECT id FROM issues WHERE project_id = $1 AND report_type = 'csp' ORDER BY id",
+        )
+        .bind(project)
+        .fetch_all(&db)
+        .await
+        .unwrap();
+        let r = api(
+            addr,
+            "POST",
+            &format!("/api/issues/{}/merge", ids[0]),
+            &cookie,
+            json!({ "ids": [id] }),
+        )
+        .await;
+        assert_eq!(r.status, 400, "types do not mix");
+        let r = api(
+            addr,
+            "POST",
+            &format!("/api/issues/{}/merge", ids[0]),
+            &cookie,
+            json!({ "ids": [ids[1]] }),
+        )
+        .await;
+        assert_eq!(r.status, 200, "{}", r.body);
+        let r = send(
+            addr,
+            "POST",
+            &format!("/r/{key}"),
+            &[("Content-Type", "application/csp-report")],
+            include_bytes!("../tests/fixtures/chrome-legacy-inline.json"),
+        )
+        .await;
+        assert_eq!(r.status, 204);
+        let merged = "SELECT count(*) FROM reports WHERE project_id = $1";
+        assert_eq!(wait_for(&db, merged, project, 3).await, 3);
+        let after: Vec<(i64, i64)> = sqlx::query_as(
+            "SELECT id, report_count FROM issues WHERE project_id = $1 AND report_type = 'csp'",
+        )
+        .bind(project)
+        .fetch_all(&db)
+        .await
+        .unwrap();
+        assert_eq!(after, vec![(ids[0], 3)]);
+        let merges: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM audit_log WHERE action = 'issue.merge' AND target IN ($1, $2)",
+        )
+        .bind(id.to_string())
+        .bind(ids[0].to_string())
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(merges, 2);
 
         writer.abort();
         sqlx::query("DELETE FROM projects WHERE id = $1")
@@ -1461,7 +1817,7 @@ mod tests {
                 "PATCH",
                 &format!("/api/issues/{first}"),
                 &viewer_c,
-                json!({ "status": "ignored" })
+                json!({ "status": "archived" })
             )
             .await
             .status,

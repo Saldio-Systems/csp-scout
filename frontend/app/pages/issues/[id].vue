@@ -1,6 +1,14 @@
 <script setup lang="ts">
+import type { DropdownMenuItem } from '@nuxt/ui'
 import type { EChartsOption } from 'echarts'
-import type { Issue, IssueStatus } from '~/utils/types'
+import type { Assignee, Issue } from '~/utils/types'
+
+/** The stored event as far as this page reads it (normalised at ingest). */
+interface Frame { filename?: string; abs_path?: string; function?: string; lineno?: number; colno?: number; context_line?: string; in_app?: boolean }
+interface StoredEvent {
+  message?: string
+  exception?: { values: { type?: string; value?: string; stacktrace?: { frames: Frame[] } }[] }
+}
 
 interface Detail {
   issue: Issue
@@ -11,6 +19,7 @@ interface Detail {
   releases: { value: string; count: number }[]
   samples: { id: number; received_at: string; document_path: string; blocked_uri: string; sample: string | null; browser_version: string; os: string; env: string; release: string; line_no: number | null }[]
   comments: { id: number; body: string; created_at: string; author: string | null }[]
+  latest_event: StoredEvent | null
 }
 
 const route = useRoute()
@@ -31,21 +40,84 @@ async function load() {
   }
 }
 watch([id, tick], load, { immediate: true })
-useHead(() => ({ title: `${d.value?.issue.blocked_host || 'Issue'} · CSPScout` }))
+useHead(() => ({ title: `${d.value?.issue.title || 'Issue'} · CSPScout` }))
 
 const i = computed(() => d.value?.issue)
-const title = computed(() => (i.value ? i.value.blocked_host || KIND_LABEL[i.value.blocked_kind] || i.value.blocked_kind : ''))
+const title = computed(() => i.value?.title ?? '')
+const isError = computed(() => i.value?.report_type === 'error')
 
-async function setStatus(status: IssueStatus) {
+async function change(body: Record<string, unknown>, done: string) {
   try {
-    await api(`/api/issues/${id.value}`, { method: 'PATCH', body: { status } })
-    toast.add({ title: `${t('issues.status')}: ${STATUS[status]!.label}`, color: 'success', icon: 'i-lucide-check' })
+    await api(`/api/issues/${id.value}`, { method: 'PATCH', body })
+    toast.add({ title: done, color: 'success', icon: 'i-lucide-check' })
     load()
   } catch (e) {
     toast.add({ title: t('common.changeFailed'), description: errorMessage(e), color: 'error' })
   }
 }
-const statusItems = (['new', 'investigating', 'resolved', 'ignored'] as IssueStatus[]).map((s) => ({ label: STATUS[s]!.label, value: s }))
+const inHours = (h: number) => new Date(Date.now() + h * 3_600_000).toISOString()
+const archive = (label: string, extra: Record<string, unknown> = {}) => ({
+  label, onSelect: () => change({ status: 'archived', ...extra }, STATUS.archived!.label),
+})
+const lifecycle = computed<DropdownMenuItem[][]>(() => [
+  [
+    { label: t('issue.resolve'), icon: 'i-lucide-check', onSelect: () => change({ status: 'resolved' }, STATUS.resolved!.label) },
+    { label: t('issue.resolveNextRelease'), icon: 'i-lucide-package-check', onSelect: () => change({ status: 'resolved', next_release: true }, STATUS.resolved!.label) },
+    { label: t('issue.investigate'), icon: 'i-lucide-search', onSelect: () => change({ status: 'investigating' }, STATUS.investigating!.label) },
+    { label: t('issue.reopen'), icon: 'i-lucide-rotate-ccw', onSelect: () => change({ status: 'new' }, STATUS.new!.label) },
+  ],
+  [{
+    label: t('issue.archive'), icon: 'i-lucide-archive',
+    children: [
+      archive(t('issue.archiveForever')),
+      archive(t('issue.archiveCount', { n: 10 }), { archive_count: 10 }),
+      archive(t('issue.archiveCount', { n: 100 }), { archive_count: 100 }),
+      archive(t('issue.archiveHours', { n: 24 }), { archive_until: inHours(24) }),
+      archive(t('issue.archiveDays', { n: 7 }), { archive_until: inHours(24 * 7) }),
+    ],
+  }],
+  [{ label: t('issue.merge'), icon: 'i-lucide-merge', onSelect: () => (mergeOpen.value = true) }],
+])
+const priorityItems = Object.entries(PRIORITY).map(([value, label]) => ({ label, value }))
+
+// -1 stands for "nobody": a select item cannot hold null.
+const people = ref<Assignee[]>([])
+onMounted(async () => (people.value = await api<Assignee[]>('/api/issues/assignees').catch(() => [])))
+const assigneeItems = computed(() => [{ label: t('issue.unassigned'), value: -1 }, ...people.value.map((p) => ({ label: p.username, value: p.id }))])
+const assignee = computed({
+  get: () => i.value?.assignee_id ?? -1,
+  set: (v: number) => change({ assignee_id: v === -1 ? null : v }, t('issue.assignee')),
+})
+
+const mergeOpen = ref(false)
+const mergeIds = ref('')
+async function merge() {
+  const ids = mergeIds.value.split(/[\s,]+/).map(Number).filter((n) => Number.isInteger(n) && n > 0)
+  try {
+    const r = await api<{ merged: number }>(`/api/issues/${id.value}/merge`, { body: { ids } })
+    toast.add({ title: t('issue.mergeDone', { n: r.merged }), color: 'success', icon: 'i-lucide-check' })
+    mergeOpen.value = false
+    mergeIds.value = ''
+    load()
+  } catch (e) {
+    toast.add({ title: t('common.changeFailed'), description: errorMessage(e), color: 'error' })
+  }
+}
+
+/** Newest exception first, frames callee first: the way a stack trace is read. */
+const exceptions = computed(() => [...(d.value?.latest_event?.exception?.values ?? [])].reverse()
+  .map((e) => ({ ...e, frames: [...(e.stacktrace?.frames ?? [])].reverse() })))
+const lifecycleNote = computed(() => {
+  const x = i.value
+  if (!x) return ''
+  if (x.status === 'resolved' && x.resolved_next_release) {
+    return x.resolved_in_release ? t('issue.resolvedNextRelease', { release: x.resolved_in_release }) : t('issue.resolvedNextReleaseAny')
+  }
+  if (x.status !== 'archived') return ''
+  if (x.archived_until) return t('issue.archivedUntil', { at: dateTime(x.archived_until) })
+  if (x.archived_until_count) return t('issue.archivedUntilCount', { n: num(x.archived_until_count) })
+  return t('issue.archivedForever')
+})
 
 const comment = ref('')
 const posting = ref(false)
@@ -94,7 +166,13 @@ const lists = computed(() => d.value ? [
         <template #right>
           <template v-if="i">
             <StatusBadge :status="i.status" />
-            <USelect v-if="can('analyst')" :model-value="i.status === 'regressed' ? undefined : i.status" :items="statusItems" :placeholder="t('issues.setStatus')" size="sm" class="w-40" :aria-label="t('issues.status')" @update:model-value="(v: any) => setStatus(v)" />
+            <template v-if="can('analyst')">
+              <USelect :model-value="i.priority" :items="priorityItems" size="sm" class="w-28" icon="i-lucide-flag" :aria-label="t('issue.priority')" @update:model-value="(v: any) => change({ priority: v }, `${t('issue.priority')}: ${PRIORITY[v]}`)" />
+              <USelect v-model="assignee" :items="assigneeItems" size="sm" class="w-36" icon="i-lucide-user" :aria-label="t('issue.assignee')" />
+              <UDropdownMenu :items="lifecycle">
+                <UButton :label="t('issues.setStatus')" icon="i-lucide-list-checks" size="sm" trailing-icon="i-lucide-chevron-down" />
+              </UDropdownMenu>
+            </template>
           </template>
         </template>
       </UDashboardNavbar>
@@ -104,18 +182,43 @@ const lists = computed(() => d.value ? [
       <UAlert v-if="error" color="error" variant="subtle" :title="error" />
       <div v-else-if="!d" class="space-y-3"><USkeleton v-for="n in 6" :key="n" class="h-10" /></div>
       <div v-else class="space-y-4">
+        <UAlert v-if="lifecycleNote" color="neutral" variant="subtle" icon="i-lucide-info" :title="lifecycleNote" />
         <UAlert
           v-if="i!.status === 'regressed'" color="error" variant="subtle" icon="i-lucide-rotate-ccw" :title="t('status.regressed')"
           :description="t('issue.regressedAt', { at: dateTime(i!.regressed_at) })"
         />
         <div class="grid grid-cols-2 gap-3 md:grid-cols-4">
-          <KpiCard :label="t('dashboard.reports')" icon="i-lucide-activity" :value="i!.report_count" />
-          <KpiCard :label="t('issues.visitors')" icon="i-lucide-users" :value="i!.reporters" :hint="t('issue.visitorsHint')" />
+          <KpiCard :label="t('issues.count')" icon="i-lucide-activity" :value="i!.report_count" />
+          <KpiCard :label="t('issues.visitors')" icon="i-lucide-users" :value="i!.reporters" :hint="isError ? t('issue.usersHint') : t('issue.visitorsHint')" />
           <div class="rounded-lg border border-default p-4"><p class="text-sm text-muted">{{ t('issues.firstSeen') }}</p><p class="mt-1 font-medium">{{ dateTime(i!.first_seen) }}</p></div>
           <div class="rounded-lg border border-default p-4"><p class="text-sm text-muted">{{ t('issues.lastSeen') }}</p><p class="mt-1 font-medium">{{ ago(i!.last_seen) }}</p></div>
         </div>
 
-        <section class="rounded-lg border border-default p-4">
+        <section v-if="isError" class="rounded-lg border border-default p-4">
+          <dl class="grid gap-x-6 gap-y-2 text-sm sm:grid-cols-[9rem_1fr]">
+            <dt class="text-muted">{{ t('issue.culprit') }}</dt><dd class="mono">{{ i!.culprit || '–' }}</dd>
+            <dt class="text-muted">{{ t('field.level') }}</dt><dd><UBadge :label="LEVEL[i!.level]?.label ?? i!.level" :color="LEVEL[i!.level]?.color ?? 'neutral'" variant="subtle" size="sm" /></dd>
+            <dt class="text-muted">{{ t('issue.platform') }}</dt><dd class="mono">{{ i!.platform || '–' }}</dd>
+            <dt class="text-muted">{{ t('issue.releaseRange') }}</dt><dd class="mono">{{ i!.first_release || '–' }} / {{ i!.last_release || '–' }}</dd>
+          </dl>
+        </section>
+        <Panel v-if="isError" :title="t('issue.latestEvent')" :empty="!d.latest_event">
+          <p v-if="d.latest_event?.message && !exceptions.length" class="mono text-sm">{{ d.latest_event.message }}</p>
+          <div v-for="(e, n) in exceptions" :key="n" class="space-y-2" :class="n > 0 && 'mt-4'">
+            <p class="mono text-sm"><b class="text-highlighted">{{ e.type }}</b><span v-if="e.value">: {{ e.value }}</span></p>
+            <ol v-if="e.frames.length" class="divide-y divide-default rounded-md border border-default text-xs">
+              <li v-for="(f, k) in e.frames" :key="k" class="px-3 py-1.5" :class="!f.in_app && 'text-muted'">
+                <span class="mono">{{ f.filename || f.abs_path || '?' }}</span>
+                <span v-if="f.lineno">:{{ f.lineno }}<span v-if="f.colno">:{{ f.colno }}</span></span>
+                <span v-if="f.function" class="ml-1">{{ t('issue.in') }} <span class="mono">{{ f.function }}</span></span>
+                <pre v-if="f.context_line" class="mono mt-1 overflow-x-auto text-muted">{{ f.context_line.trim() }}</pre>
+              </li>
+            </ol>
+            <p v-else class="text-sm text-muted">{{ t('issue.noStack') }}</p>
+          </div>
+        </Panel>
+
+        <section v-else class="rounded-lg border border-default p-4">
           <dl class="grid gap-x-6 gap-y-2 text-sm sm:grid-cols-[9rem_1fr]">
             <dt class="text-muted">{{ t('field.directive') }}</dt><dd class="mono">{{ i!.directive }}</dd>
             <dt class="text-muted">{{ t('report.kind') }}</dt><dd>{{ KIND_LABEL[i!.blocked_kind] ?? i!.blocked_kind }}</dd>
@@ -126,11 +229,11 @@ const lists = computed(() => d.value ? [
         </section>
 
         <Panel :title="t('issue.history')" :empty="!d.history.length">
-          <template #actions><UButton :label="t('issue.allReports')" icon="i-lucide-list-filter" size="xs" color="neutral" variant="ghost" @click="showReports" /></template>
+          <template v-if="!isError" #actions><UButton :label="t('issue.allReports')" icon="i-lucide-list-filter" size="xs" color="neutral" variant="ghost" @click="showReports" /></template>
           <ChartBase :option="history" height="160px" :label="t('issue.historyLabel')" />
         </Panel>
 
-        <div class="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+        <div v-if="!isError" class="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
           <Panel v-for="l in lists" :key="l.title" :title="l.title" :empty="!l.rows.length" empty-text="–">
             <ul class="space-y-1 text-sm">
               <li v-for="r in l.rows" :key="r.value" class="flex gap-2">
@@ -141,7 +244,7 @@ const lists = computed(() => d.value ? [
           </Panel>
         </div>
 
-        <Panel :title="t('issue.latestReports')" :empty="!d.samples.length">
+        <Panel v-if="!isError" :title="t('issue.latestReports')" :empty="!d.samples.length">
           <ul class="divide-y divide-default">
             <li v-for="s in d.samples" :key="s.id">
               <button type="button" class="flex w-full flex-wrap items-baseline gap-x-3 gap-y-1 py-2 text-left text-sm hover:bg-elevated" @click="openId = s.id">
@@ -169,6 +272,19 @@ const lists = computed(() => d.value ? [
         </Panel>
       </div>
       <ReportDrawer :id="openId" @close="openId = null" />
+      <UModal v-model:open="mergeOpen" :title="t('issue.mergeTitle')" :description="t('issue.mergeHelp')">
+        <template #body>
+          <UFormField :label="t('issue.mergeIds')">
+            <UInput v-model="mergeIds" placeholder="12, 15" class="w-full" inputmode="numeric" />
+          </UFormField>
+        </template>
+        <template #footer>
+          <div class="flex w-full justify-end gap-2">
+            <UButton :label="t('common.cancel')" color="neutral" variant="ghost" @click="mergeOpen = false" />
+            <UButton :label="t('issue.merge')" icon="i-lucide-merge" color="error" :disabled="!mergeIds.trim()" @click="merge" />
+          </div>
+        </template>
+      </UModal>
     </template>
   </UDashboardPanel>
 </template>

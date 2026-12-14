@@ -13,6 +13,8 @@ use std::time::Duration;
 const LOCK_ID: i64 = 0x6373_7073_636f_7574; // "cspscout"
 const BATCH: i64 = 5000;
 const DELIVERY_RETENTION_DAYS: i64 = 30;
+/// Sentry error events (#18). Their issues stay, as for CSP.
+const EVENT_RETENTION_DAYS: i64 = 90;
 
 pub fn spawn(db: PgPool, ingest: Arc<Ingest>) {
     tokio::spawn(async move {
@@ -67,6 +69,13 @@ pub async fn retention(db: &PgPool) -> Result<(), sqlx::Error> {
             now - TimeDelta::days(settings.retention_hourly_days),
         )
         .await?;
+        let events = delete_batched(
+            &mut conn,
+            "events",
+            "received_at",
+            now - TimeDelta::days(EVENT_RETENTION_DAYS),
+        )
+        .await?;
         let sessions = sqlx::query("DELETE FROM sessions WHERE expires_at < $1")
             .bind(now)
             .execute(&mut *conn)
@@ -78,9 +87,10 @@ pub async fn retention(db: &PgPool) -> Result<(), sqlx::Error> {
             .execute(&mut *conn)
             .await?
             .rows_affected();
-        if raw + minute + hour + sessions + deliveries > 0 {
+        if raw + minute + hour + events + sessions + deliveries > 0 {
             tracing::info!(
                 raw,
+                events,
                 minute,
                 hour,
                 sessions,
@@ -99,7 +109,7 @@ pub async fn retention(db: &PgPool) -> Result<(), sqlx::Error> {
 }
 
 /// Small steps with a pause, so ingest and dashboards keep running during the cleanup:
-/// reports by id in batches, rollups one hour of buckets at a time.
+/// reports and events by id in batches, rollups one hour of buckets at a time.
 async fn delete_batched(
     conn: &mut PgConnection,
     table: &str,
@@ -108,9 +118,30 @@ async fn delete_batched(
 ) -> Result<u64, sqlx::Error> {
     let mut total = 0;
     loop {
-        let n = if table == "reports" {
+        let by_id = matches!(table, "reports" | "events");
+        let n = if table == "events" {
+            // pgrust refuses `DELETE … WHERE id IN (SELECT … LIMIT)` on this table: two steps.
+            let ids: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT id FROM events WHERE {time} < $1 LIMIT {BATCH}"
+            )))
+            .bind(before)
+            .fetch_all(&mut *conn)
+            .await?;
+            if ids.is_empty() {
+                0
+            } else {
+                let mut q =
+                    sqlx::QueryBuilder::<sqlx::Postgres>::new("DELETE FROM events WHERE id IN (");
+                let mut sep = q.separated(", ");
+                for id in &ids {
+                    sep.push_bind(*id);
+                }
+                q.push(")");
+                q.build().execute(&mut *conn).await?.rows_affected()
+            }
+        } else if by_id {
             let sql = format!(
-                "DELETE FROM reports WHERE id IN (SELECT id FROM reports WHERE {time} < $1 LIMIT {BATCH})"
+                "DELETE FROM {table} WHERE id IN (SELECT id FROM {table} WHERE {time} < $1 LIMIT {BATCH})"
             );
             sqlx::query(sqlx::AssertSqlSafe(sql))
                 .bind(before)
@@ -136,11 +167,7 @@ async fn delete_batched(
             }
         };
         total += n;
-        let done = if table == "reports" {
-            n < BATCH as u64
-        } else {
-            n == 0
-        };
+        let done = if by_id { n < BATCH as u64 } else { n == 0 };
         if done {
             return Ok(total);
         }

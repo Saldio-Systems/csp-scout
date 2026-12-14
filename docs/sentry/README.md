@@ -1,6 +1,6 @@
 # Sentry SDK compatibility
 
-CSP Scout accepts the data the official Sentry SDKs send to a DSN (epic #1). This page collects the protocol facts the implementation relies on, with their sources, and maps each Sentry product area to a phase. The decisions are in ADRs [0011](../adr/0011-sentry-envelope-ingest-in-the-same-binary.md)–[0017](../adr/0017-logs-spans-and-sessions-in-postgresql.md).
+CSP Scout accepts the data the official Sentry SDKs send to a DSN (epic #1). This page collects the protocol facts the implementation relies on, with their sources, and maps each Sentry product area to a phase. The decisions are in ADRs [0011](../adr/0011-sentry-envelope-ingest-in-the-same-binary.md)–[0018](../adr/0018-stable-user-id-hmac-for-sentry-events.md).
 
 Sentry's develop docs moved from `develop.sentry.dev/sdk/data-model/*` to `develop.sentry.dev/sdk/foundations/*`; old links redirect. Where the docs and Relay's code disagree, Relay's code is taken as the authority.
 

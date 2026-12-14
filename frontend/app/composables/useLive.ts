@@ -1,4 +1,4 @@
-import type { Issue } from '~/utils/types'
+import type { LiveIssue } from '~/utils/types'
 
 type Handler = (data: unknown) => void
 const handlers = new Map<string, Set<Handler>>()
@@ -32,7 +32,7 @@ export function openLive(project: number) {
     emit('batch', d)
   })
   for (const type of ['issue.new', 'issue.regressed']) {
-    source.addEventListener(type, (e) => emit(type, JSON.parse((e as MessageEvent).data) as Issue))
+    source.addEventListener(type, (e) => emit(type, JSON.parse((e as MessageEvent).data) as LiveIssue))
   }
 }
 

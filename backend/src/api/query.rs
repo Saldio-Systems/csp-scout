@@ -86,6 +86,20 @@ pub const FIELDS: &[FieldDef] = &[
     f("issue_id", "Issue", false, Kind::Int, false),
 ];
 
+/// Issue columns without a report column: only alert rules on issue events use them.
+pub const ISSUE_ONLY_FIELDS: &[FieldDef] = &[
+    f("report_type", "Issue type", false, Kind::Text, false),
+    f("level", "Level", false, Kind::Text, false),
+];
+
+/// `column`, plus the issue-only fields.
+pub(crate) fn issue_column(name: &str) -> ApiResult<Column> {
+    match ISSUE_ONLY_FIELDS.iter().find(|f| f.name == name) {
+        Some(f) => Ok(Column::Field(f)),
+        None => column(name),
+    }
+}
+
 /// Sender tags from the report-uri query are addressed as `tag.<key>`.
 pub(crate) enum Column {
     Field(&'static FieldDef),
@@ -143,9 +157,12 @@ impl Column {
 }
 
 pub async fn fields(_auth: Auth) -> Json<Value> {
+    let issue_only = ISSUE_ONLY_FIELDS.iter().map(|f| (f, true));
     let list: Vec<Value> = FIELDS
         .iter()
-        .map(|f| json!({ "name": f.name, "label": f.label, "rollup": f.rollup, "kind": f.kind, "pick": f.pick }))
+        .map(|f| (f, false))
+        .chain(issue_only)
+        .map(|(f, issue_only)| json!({ "name": f.name, "label": f.label, "rollup": f.rollup, "kind": f.kind, "pick": f.pick, "issue_only": issue_only }))
         .collect();
     Json(json!(list))
 }
@@ -232,6 +249,19 @@ impl Filter {
 
     /// Appends the filter as SQL; every value is a bind parameter.
     pub(crate) fn push(&self, q: &mut QueryBuilder<Postgres>) -> ApiResult<()> {
+        self.push_with(q, &column)
+    }
+
+    /// The same against `issues`, where the issue-only fields exist too.
+    pub(crate) fn push_issue(&self, q: &mut QueryBuilder<Postgres>) -> ApiResult<()> {
+        self.push_with(q, &issue_column)
+    }
+
+    fn push_with(
+        &self,
+        q: &mut QueryBuilder<Postgres>,
+        column: &dyn Fn(&str) -> ApiResult<Column>,
+    ) -> ApiResult<()> {
         match self {
             Filter::And { and: v } | Filter::Or { or: v } if v.is_empty() => {
                 q.push("TRUE");
@@ -247,13 +277,13 @@ impl Filter {
                     if i > 0 {
                         q.push(sep);
                     }
-                    f.push(q)?;
+                    f.push_with(q, column)?;
                 }
                 q.push(")");
             }
             Filter::Not { not } => {
                 q.push("NOT (");
-                not.push(q)?;
+                not.push_with(q, column)?;
                 q.push(")");
             }
             Filter::Cond { field, op, value } => push_cond(q, &column(field)?, *op, value)?,

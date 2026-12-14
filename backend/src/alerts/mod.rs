@@ -208,6 +208,15 @@ pub struct Item {
     pub blocked_host: String,
     #[serde(default)]
     pub document_host: String,
+    /// Every issue type (ADR 0013): `csp` or `error`, its title and where it happened.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub report_type: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub culprit: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub level: String,
 }
 
 pub struct Ctx<'a> {
@@ -232,6 +241,13 @@ impl Ctx<'_> {
 fn describe(trigger: &str, i: &Item) -> String {
     if trigger == "host.new" {
         return i.blocked_host.clone();
+    }
+    // Error titles hold no raw values: they are parameterised at ingest (ADR 0016).
+    if i.report_type == "error" {
+        return match i.culprit.as_str() {
+            "" => i.title.clone(),
+            c => format!("{} in {c}", i.title),
+        };
     }
     let what = if i.blocked_host.is_empty() {
         &i.blocked_kind
@@ -390,6 +406,8 @@ mod tests {
             blocked_kind: "host".into(),
             blocked_host: host.into(),
             document_host: "shop.example.com".into(),
+            report_type: "csp".into(),
+            ..Item::default()
         }
     }
 
@@ -461,6 +479,23 @@ mod tests {
         let r = state_message(&ctx(None), "threshold", false, "ok".into(), &filter);
         assert_eq!(r.state, "resolved");
         assert_eq!(r.severity, "info");
+    }
+
+    #[test]
+    fn error_issues_use_title_and_culprit() {
+        let item = Item {
+            issue_id: Some(7),
+            report_type: "error".into(),
+            title: "TypeError: x of <int>".into(),
+            culprit: "app/cart.js in addItem".into(),
+            level: "error".into(),
+            ..Item::default()
+        };
+        let m = event_message(&ctx(None), "issue.new", vec![item]);
+        assert_eq!(
+            m.title,
+            "[Shop] New issue: TypeError: x of <int> in app/cart.js in addItem"
+        );
     }
 
     #[test]

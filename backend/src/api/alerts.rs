@@ -24,6 +24,8 @@ const ISSUE_FIELDS: &[&str] = &[
     "blocked_host",
     "document_host",
     "source_file",
+    "report_type",
+    "level",
 ];
 const MAX_RULES_PER_PROJECT: i64 = 100;
 const MAX_TARGETS: usize = 10;
@@ -620,8 +622,14 @@ impl Rule {
         }
         let filter: Filter =
             serde_json::from_value(self.filter.clone()).map_err(|_| bad("invalid filter"))?;
+        let on_issues = matches!(self.trigger.as_str(), "issue.new" | "issue.regressed");
         for field in filter.fields()? {
-            let col = query::column(field)?;
+            // Issue-only fields (report_type, level) exist on issues, not on reports.
+            let col = if on_issues {
+                query::issue_column(field)?
+            } else {
+                query::column(field)?
+            };
             let ok = match self.trigger.as_str() {
                 "issue.new" | "issue.regressed" => ISSUE_FIELDS.contains(&field),
                 "host.new" => field == "blocked_host",
@@ -636,7 +644,11 @@ impl Rule {
             }
         }
         // Values and operators are only checked when the filter becomes SQL.
-        filter.push(&mut QueryBuilder::new(""))?;
+        if on_issues {
+            filter.push_issue(&mut QueryBuilder::new(""))?;
+        } else {
+            filter.push(&mut QueryBuilder::new(""))?;
+        }
         if self.trigger == "threshold" {
             if !self
                 .threshold
@@ -938,6 +950,11 @@ mod tests {
         assert!(err.message.contains("document_path"), "{}", err.message);
         assert!(rule("host.new", cond("directive")).check().is_err());
         assert!(rule("host.new", cond("blocked_host")).check().is_ok());
+        // Issue type and level exist on issues only, not on reports.
+        assert!(rule("issue.new", cond("level")).check().is_ok());
+        assert!(rule("issue.regressed", cond("report_type")).check().is_ok());
+        assert!(rule("threshold", cond("level")).check().is_err());
+        assert!(rule("anomaly", cond("report_type")).check().is_err());
     }
 
     #[test]

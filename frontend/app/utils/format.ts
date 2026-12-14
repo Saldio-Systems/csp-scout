@@ -41,8 +41,20 @@ export const STATUS: Record<string, { label: string; color: 'error' | 'warning' 
   new: { label: t('status.new'), color: 'info' },
   investigating: { label: t('status.investigating'), color: 'warning' },
   resolved: { label: t('status.resolved'), color: 'success' },
-  ignored: { label: t('status.ignored'), color: 'neutral' },
+  archived: { label: t('status.archived'), color: 'neutral' },
   regressed: { label: t('status.regressed'), color: 'error' },
+}
+
+export const LEVEL: Record<string, { label: string; color: 'error' | 'warning' | 'info' | 'neutral' }> = {
+  fatal: { label: t('level.fatal'), color: 'error' },
+  error: { label: t('level.error'), color: 'error' },
+  warning: { label: t('level.warning'), color: 'warning' },
+  info: { label: t('level.info'), color: 'info' },
+  debug: { label: t('level.debug'), color: 'neutral' },
+}
+
+export const PRIORITY: Record<string, string> = {
+  high: t('priority.high'), medium: t('priority.medium'), low: t('priority.low'),
 }
 
 export const PALETTE = ['#6366f1', '#f59e0b', '#10b981', '#f43f5e', '#0ea5e9', '#a855f7', '#84cc16', '#71717a']

@@ -1,4 +1,6 @@
-//! Issues: grouped violations with a triage status (new, investigating, resolved, ignored, regressed).
+//! Issues of every report type (ADR 0013) with one lifecycle: new, investigating, resolved
+//! (optionally "in the next release"), archived (forever, until a time or N more events),
+//! regressed; plus priority, assignee and manual merge.
 
 use super::{ApiError, ApiResult, audit};
 use crate::AppState;
@@ -7,18 +9,28 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use chrono::{DateTime, TimeDelta, Utc};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use sqlx::{Postgres, QueryBuilder, Row};
 use std::collections::HashMap;
 
-const STATUSES: &[&str] = &["new", "investigating", "resolved", "ignored", "regressed"];
+const STATUSES: &[&str] = &["new", "investigating", "resolved", "archived", "regressed"];
+const REPORT_TYPES: &[&str] = &["csp", "error"];
+const LEVELS: &[&str] = &["fatal", "error", "warning", "info", "debug"];
+const PRIORITIES: &[&str] = &["high", "medium", "low"];
 
 #[derive(Deserialize)]
 pub struct ListReq {
     project: i64,
     #[serde(default)]
     status: Vec<String>,
+    /// csp or error; all types when missing.
+    #[serde(default)]
+    report_type: Option<String>,
+    #[serde(default)]
+    level: Vec<String>,
+    #[serde(default)]
+    assigned_to_me: bool,
     /// last_seen (default), first_seen, count
     #[serde(default)]
     sort: String,
@@ -47,6 +59,13 @@ fn default_limit() -> i64 {
 pub struct IssueRow {
     id: i64,
     project_id: i64,
+    report_type: String,
+    title: String,
+    culprit: String,
+    level: String,
+    platform: String,
+    priority: String,
+    assignee_id: Option<i64>,
     directive: String,
     blocked_kind: String,
     blocked_host: String,
@@ -57,41 +76,82 @@ pub struct IssueRow {
     last_seen: DateTime<Utc>,
     report_count: i64,
     resolved_at: Option<DateTime<Utc>>,
+    resolved_next_release: bool,
+    resolved_in_release: Option<String>,
     regressed_at: Option<DateTime<Utc>>,
+    archived_at: Option<DateTime<Utc>>,
+    archived_until: Option<DateTime<Utc>>,
+    archived_until_count: Option<i64>,
+    first_release: String,
+    last_release: String,
     #[sqlx(skip)]
     reporters: i64,
 }
 
-const COLUMNS: &str =
-    "id, project_id, directive, blocked_kind, blocked_host, document_host, source_file, status,
-    first_seen, last_seen, report_count, resolved_at, regressed_at";
+const COLUMNS: &str = "id, project_id, report_type, title, culprit, level, platform, priority,
+    assignee_id, directive, blocked_kind, blocked_host, document_host, source_file, status,
+    first_seen, last_seen, report_count, resolved_at, resolved_next_release, resolved_in_release,
+    regressed_at, archived_at, archived_until, archived_until_count, first_release, last_release";
 
-async fn reporter_counts(s: &AppState, ids: &[i64]) -> ApiResult<HashMap<i64, i64>> {
-    if ids.is_empty() {
-        return Ok(HashMap::new());
+/// Distinct visitors (CSP, HyperLogLog in Valkey) or distinct users (errors, `user.id` HMAC).
+async fn reporter_counts(s: &AppState, rows: &[(i64, bool)]) -> ApiResult<HashMap<i64, i64>> {
+    let csp: Vec<i64> = rows.iter().filter(|r| !r.1).map(|r| r.0).collect();
+    let errors: Vec<i64> = rows.iter().filter(|r| r.1).map(|r| r.0).collect();
+    let mut out = HashMap::new();
+    let count = |table: &str, col: &str, ids: &[i64]| {
+        let mut q = QueryBuilder::<Postgres>::new(format!(
+            "SELECT issue_id, count(DISTINCT {col})::bigint FROM {table} WHERE issue_id IN ("
+        ));
+        let mut sep = q.separated(", ");
+        for id in ids {
+            sep.push_bind(*id);
+        }
+        q.push(") GROUP BY 1");
+        q
+    };
+    if !errors.is_empty() {
+        let rows = count("events", "user_hash", &errors)
+            .build()
+            .fetch_all(&s.db)
+            .await?;
+        out.extend(
+            rows.into_iter()
+                .map(|r| (r.get::<i64, _>(0), r.get::<i64, _>(1))),
+        );
     }
-    if let Some(counts) = crate::spread::issue_reporters(&s.valkey, ids).await {
-        return Ok(counts);
+    if csp.is_empty() {
+        return Ok(out);
     }
-    let mut q = QueryBuilder::<Postgres>::new(
-        "SELECT issue_id, count(DISTINCT reporter)::bigint FROM reports WHERE issue_id IN (",
-    );
-    let mut sep = q.separated(", ");
-    for id in ids {
-        sep.push_bind(*id);
+    if let Some(counts) = crate::spread::issue_reporters(&s.valkey, &csp).await {
+        out.extend(counts);
+        return Ok(out);
     }
-    q.push(") GROUP BY 1");
-    Ok(q.build()
+    let rows = count("reports", "reporter", &csp)
+        .build()
         .fetch_all(&s.db)
-        .await?
-        .into_iter()
-        .map(|r| (r.get(0), r.get(1)))
-        .collect())
+        .await?;
+    out.extend(
+        rows.into_iter()
+            .map(|r| (r.get::<i64, _>(0), r.get::<i64, _>(1))),
+    );
+    Ok(out)
+}
+
+async fn with_reporters(s: &AppState, rows: &mut [IssueRow]) -> ApiResult<()> {
+    let keys: Vec<(i64, bool)> = rows
+        .iter()
+        .map(|i| (i.id, i.report_type == "error"))
+        .collect();
+    let counts = reporter_counts(s, &keys).await?;
+    for row in rows {
+        row.reporters = counts.get(&row.id).copied().unwrap_or(0);
+    }
+    Ok(())
 }
 
 pub async fn list(
     State(s): State<AppState>,
-    _auth: Auth,
+    auth: Auth,
     Json(r): Json<ListReq>,
 ) -> ApiResult<Json<Value>> {
     let mut q =
@@ -110,8 +170,28 @@ pub async fn list(
         }
         q.push(")");
     }
+    let report_type = r.report_type.filter(|t| REPORT_TYPES.contains(&t.as_str()));
+    if let Some(t) = &report_type {
+        q.push(" AND report_type = ").push_bind(t.clone());
+    }
+    let levels: Vec<&String> = r
+        .level
+        .iter()
+        .filter(|l| LEVELS.contains(&l.as_str()))
+        .collect();
+    if !levels.is_empty() {
+        q.push(" AND level IN (");
+        let mut sep = q.separated(", ");
+        for l in levels {
+            sep.push_bind(l.clone());
+        }
+        q.push(")");
+    }
+    if r.assigned_to_me {
+        q.push(" AND assignee_id = ").push_bind(auth.user_id);
+    }
     if r.hide_noise {
-        q.push(" AND blocked_kind <> 'extension'");
+        q.push(" AND (report_type <> 'csp' OR blocked_kind <> 'extension')");
     }
     if let Some(since) = r.since {
         q.push(" AND last_seen >= ").push_bind(since);
@@ -123,7 +203,9 @@ pub async fn list(
                 .replace('%', "\\%")
                 .replace('_', "\\_")
         );
-        q.push(" AND (blocked_host ILIKE ").push_bind(pat.clone());
+        q.push(" AND (title ILIKE ").push_bind(pat.clone());
+        q.push(" OR culprit ILIKE ").push_bind(pat.clone());
+        q.push(" OR blocked_host ILIKE ").push_bind(pat.clone());
         q.push(" OR directive ILIKE ").push_bind(pat.clone());
         q.push(" OR document_host ILIKE ").push_bind(pat.clone());
         q.push(" OR source_file ILIKE ").push_bind(pat).push(")");
@@ -136,19 +218,32 @@ pub async fn list(
     q.push(" LIMIT ").push_bind(r.limit.clamp(1, 200));
     q.push(" OFFSET ").push_bind(r.offset.max(0));
     let mut rows: Vec<IssueRow> = q.build_query_as().fetch_all(&s.db).await?;
-    let ids: Vec<i64> = rows.iter().map(|i| i.id).collect();
-    let counts = reporter_counts(&s, &ids).await?;
-    for row in &mut rows {
-        row.reporters = counts.get(&row.id).copied().unwrap_or(0);
+    with_reporters(&s, &mut rows).await?;
+    let mut by =
+        QueryBuilder::<Postgres>::new("SELECT status, count(*) FROM issues WHERE project_id = ");
+    by.push_bind(r.project);
+    if let Some(t) = report_type {
+        by.push(" AND report_type = ").push_bind(t);
     }
-    let by_status: Vec<(String, i64)> =
-        sqlx::query_as("SELECT status, count(*) FROM issues WHERE project_id = $1 GROUP BY 1")
-            .bind(r.project)
-            .fetch_all(&s.db)
-            .await?;
+    by.push(" GROUP BY 1");
+    let by_status: Vec<(String, i64)> = by.build_query_as().fetch_all(&s.db).await?;
     Ok(Json(
         json!({ "items": rows, "by_status": by_status.into_iter().collect::<HashMap<_, _>>() }),
     ))
+}
+
+/// People an issue can be assigned to: active users, names only (any role may read them).
+pub async fn assignees(State(s): State<AppState>, _auth: Auth) -> ApiResult<Json<Value>> {
+    let rows: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT id, username FROM users WHERE disabled_at IS NULL ORDER BY username",
+    )
+    .fetch_all(&s.db)
+    .await?;
+    Ok(Json(json!(
+        rows.into_iter()
+            .map(|(id, username)| json!({ "id": id, "username": username }))
+            .collect::<Vec<_>>()
+    )))
 }
 
 pub async fn detail(
@@ -163,21 +258,29 @@ pub async fn detail(
     .fetch_optional(&s.db)
     .await?
     .ok_or_else(ApiError::not_found)?;
-    issue.reporters = reporter_counts(&s, &[id])
-        .await?
-        .get(&id)
-        .copied()
-        .unwrap_or(0);
+    with_reporters(&s, std::slice::from_mut(&mut issue)).await?;
+    let table = if issue.report_type == "error" {
+        "events"
+    } else {
+        "reports"
+    };
 
     // Hourly history of the last 14 days (or since first seen).
     let since = issue.first_seen.max(Utc::now() - TimeDelta::days(14));
-    let history: Vec<(DateTime<Utc>, i64)> = sqlx::query_as(
+    let history: Vec<(DateTime<Utc>, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT date_bin(interval '3600 seconds', received_at, timestamptz '1970-01-01'), count(*)::bigint
-         FROM reports WHERE issue_id = $1 AND received_at >= $2 GROUP BY 1 ORDER BY 1",
-    )
+         FROM {table} WHERE issue_id = $1 AND received_at >= $2 GROUP BY 1 ORDER BY 1"
+    )))
     .bind(id)
     .bind(since)
     .fetch_all(&s.db)
+    .await?;
+    // Error issues: the latest event as stored (privacy level applied at ingest).
+    let latest_event: Option<Value> = sqlx::query_scalar(
+        "SELECT data FROM events WHERE issue_id = $1 ORDER BY received_at DESC, id DESC LIMIT 1",
+    )
+    .bind(id)
+    .fetch_optional(&s.db)
     .await?;
     let top = |col: &'static str| {
         let db = s.db.clone();
@@ -236,45 +339,143 @@ pub async fn detail(
         "issue": issue,
         "history": history.into_iter().map(|(t, n)| json!({ "t": t, "count": n })).collect::<Vec<_>>(),
         "pages": pairs(pages), "browsers": pairs(browsers), "envs": pairs(envs), "releases": pairs(releases),
-        "samples": samples, "comments": comments,
+        "samples": samples, "comments": comments, "latest_event": latest_event,
     })))
 }
 
-#[derive(Deserialize)]
-pub struct StatusUpdate {
-    status: String,
+/// A present `null` (unassign) differs from a missing field (leave as is).
+fn some<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
 }
 
-async fn set_status(s: &AppState, auth: &Auth, ids: &[i64], status: &str) -> ApiResult<u64> {
-    auth.require(Role::Analyst)?;
-    if !STATUSES.contains(&status) || status == "regressed" {
-        return Err(ApiError::bad_request(
-            "status must be new, investigating, resolved or ignored",
-        ));
-    }
-    if ids.is_empty() || ids.len() > 1000 {
-        return Err(ApiError::bad_request("1 to 1000 issues"));
-    }
-    let mut q = QueryBuilder::<Postgres>::new("UPDATE issues SET status = ");
-    q.push_bind(status.to_owned());
-    q.push(", resolved_at = CASE WHEN ")
-        .push_bind(status == "resolved")
-        .push(" THEN now() ELSE NULL END");
+/// What a PATCH or bulk update changes; every field is optional.
+#[derive(Deserialize, Default)]
+pub struct Update {
+    status: Option<String>,
+    /// With `resolved`: regress only on a release first seen after now.
+    #[serde(default)]
+    next_release: bool,
+    /// With `archived`: back as regressed at this time ...
+    archive_until: Option<DateTime<Utc>>,
+    /// ... or after this many more events. Neither: archived for good.
+    archive_count: Option<i64>,
+    priority: Option<String>,
+    #[serde(default, deserialize_with = "some")]
+    assignee_id: Option<Option<i64>>,
+}
+
+fn push_ids(q: &mut QueryBuilder<Postgres>, ids: &[i64]) {
     q.push(" WHERE id IN (");
     let mut sep = q.separated(", ");
     for id in ids {
         sep.push_bind(*id);
     }
     q.push(")");
-    let n = q.build().execute(&s.db).await?.rows_affected();
-    audit(
-        s,
-        auth.user_id,
-        "issue.status",
-        format!("{ids:?}"),
-        json!({ "status": status, "count": n }),
-    )
-    .await;
+}
+
+async fn apply(s: &AppState, auth: &Auth, ids: &[i64], u: &Update) -> ApiResult<u64> {
+    auth.require(Role::Analyst)?;
+    if ids.is_empty() || ids.len() > 1000 {
+        return Err(ApiError::bad_request("1 to 1000 issues"));
+    }
+    if u.status.is_none() && u.priority.is_none() && u.assignee_id.is_none() {
+        return Err(ApiError::bad_request("nothing to change"));
+    }
+    let target = format!("{ids:?}");
+    let mut n = 0;
+    if let Some(status) = u.status.as_deref() {
+        if !STATUSES.contains(&status) || status == "regressed" {
+            return Err(ApiError::bad_request(
+                "status must be new, investigating, resolved or archived",
+            ));
+        }
+        let archived = status == "archived";
+        if archived && u.archive_until.is_some_and(|t| t <= Utc::now()) {
+            return Err(ApiError::bad_request("archive_until must be in the future"));
+        }
+        if archived
+            && u.archive_count
+                .is_some_and(|c| !(1..=1_000_000_000).contains(&c))
+        {
+            return Err(ApiError::bad_request(
+                "archive_count: 1 to 1000000000 events",
+            ));
+        }
+        let resolved = status == "resolved";
+        let next = resolved && u.next_release;
+        let until = u.archive_until.filter(|_| archived);
+        let count = u.archive_count.filter(|_| archived);
+        let mut q = QueryBuilder::<Postgres>::new("UPDATE issues SET status = ");
+        q.push_bind(status.to_owned());
+        q.push(", resolved_at = CASE WHEN ")
+            .push_bind(resolved)
+            .push(" THEN now() ELSE NULL END, resolved_next_release = ")
+            .push_bind(next)
+            .push(", resolved_in_release = CASE WHEN ")
+            .push_bind(next)
+            .push(" THEN NULLIF(last_release, '') ELSE NULL END, archived_at = CASE WHEN ")
+            .push_bind(archived)
+            .push(" THEN now() ELSE NULL END, archived_until = ")
+            .push_bind(until)
+            .push(", archived_until_count = report_count + ")
+            .push_bind(count);
+        push_ids(&mut q, ids);
+        n = q.build().execute(&s.db).await?.rows_affected();
+        audit(
+            s,
+            auth.user_id,
+            "issue.status",
+            &target,
+            json!({ "status": status, "next_release": next, "archive_until": until,
+                    "archive_count": count, "count": n }),
+        )
+        .await;
+    }
+    if let Some(p) = u.priority.as_deref() {
+        if !PRIORITIES.contains(&p) {
+            return Err(ApiError::bad_request(
+                "priority must be high, medium or low",
+            ));
+        }
+        let mut q =
+            QueryBuilder::<Postgres>::new("UPDATE issues SET priority_manual = true, priority = ");
+        q.push_bind(p.to_owned());
+        push_ids(&mut q, ids);
+        n = q.build().execute(&s.db).await?.rows_affected();
+        audit(
+            s,
+            auth.user_id,
+            "issue.priority",
+            &target,
+            json!({ "priority": p, "count": n }),
+        )
+        .await;
+    }
+    if let Some(assignee) = u.assignee_id {
+        if let Some(user) = assignee {
+            let active: bool = sqlx::query_scalar(
+                "SELECT count(*) > 0 FROM users WHERE id = $1 AND disabled_at IS NULL",
+            )
+            .bind(user)
+            .fetch_one(&s.db)
+            .await?;
+            if !active {
+                return Err(ApiError::bad_request("assignee must be an active user"));
+            }
+        }
+        let mut q = QueryBuilder::<Postgres>::new("UPDATE issues SET assignee_id = ");
+        q.push_bind(assignee);
+        push_ids(&mut q, ids);
+        n = q.build().execute(&s.db).await?.rows_affected();
+        audit(
+            s,
+            auth.user_id,
+            "issue.assign",
+            &target,
+            json!({ "assignee_id": assignee, "count": n }),
+        )
+        .await;
+    }
     Ok(n)
 }
 
@@ -282,9 +483,9 @@ pub async fn update(
     State(s): State<AppState>,
     auth: Auth,
     Path(id): Path<i64>,
-    Json(b): Json<StatusUpdate>,
+    Json(b): Json<Update>,
 ) -> ApiResult<StatusCode> {
-    match set_status(&s, &auth, &[id], &b.status).await? {
+    match apply(&s, &auth, &[id], &b).await? {
         0 => Err(ApiError::not_found()),
         _ => Ok(StatusCode::NO_CONTENT),
     }
@@ -293,7 +494,8 @@ pub async fn update(
 #[derive(Deserialize)]
 pub struct Bulk {
     ids: Vec<i64>,
-    status: String,
+    #[serde(flatten)]
+    update: Update,
 }
 
 pub async fn bulk_status(
@@ -301,8 +503,106 @@ pub async fn bulk_status(
     auth: Auth,
     Json(b): Json<Bulk>,
 ) -> ApiResult<Json<Value>> {
-    let n = set_status(&s, &auth, &b.ids, &b.status).await?;
+    let n = apply(&s, &auth, &b.ids, &b.update).await?;
     Ok(Json(json!({ "updated": n })))
+}
+
+#[derive(Deserialize)]
+pub struct Merge {
+    ids: Vec<i64>,
+}
+
+/// Merges issues into `{id}` (ADR 0013): same project and type only. Their hashes point to the
+/// target from now on, their reports, events and comments move, the counts add up, and they
+/// are deleted. There is no unmerge.
+pub async fn merge(
+    State(s): State<AppState>,
+    auth: Auth,
+    Path(id): Path<i64>,
+    Json(b): Json<Merge>,
+) -> ApiResult<Json<Value>> {
+    auth.require(Role::Analyst)?;
+    let mut sources = b.ids;
+    sources.sort_unstable();
+    sources.dedup();
+    sources.retain(|i| *i != id);
+    if sources.is_empty() || sources.len() > 100 {
+        return Err(ApiError::bad_request("1 to 100 other issues"));
+    }
+    let mut tx = s.db.begin().await?;
+    let mut q = QueryBuilder::<Postgres>::new(
+        "SELECT id, project_id, report_type, first_seen, last_seen, report_count FROM issues",
+    );
+    let all: Vec<i64> = sources.iter().copied().chain([id]).collect();
+    push_ids(&mut q, &all);
+    q.push(" ORDER BY id FOR UPDATE");
+    type Row = (i64, i64, String, DateTime<Utc>, DateTime<Utc>, i64);
+    let rows: Vec<Row> = q.build_query_as().fetch_all(&mut *tx).await?;
+    let target = rows
+        .iter()
+        .find(|r| r.0 == id)
+        .ok_or_else(ApiError::not_found)?;
+    if rows.len() != all.len() {
+        return Err(ApiError::bad_request("unknown issue"));
+    }
+    if rows.iter().any(|r| r.1 != target.1 || r.2 != target.2) {
+        return Err(ApiError::bad_request(
+            "only issues of the same project and type can be merged",
+        ));
+    }
+    let first = rows.iter().map(|r| r.3).min().unwrap_or(target.3);
+    let last = rows.iter().map(|r| r.4).max().unwrap_or(target.4);
+    let count: i64 = rows.iter().map(|r| r.5).sum();
+    let run = |sql: &'static str| {
+        let mut q = QueryBuilder::<Postgres>::new(sql);
+        q.push_bind(id);
+        q.push(" WHERE issue_id IN (");
+        let mut sep = q.separated(", ");
+        for src in &sources {
+            sep.push_bind(*src);
+        }
+        q.push(")");
+        q
+    };
+    // The sources' own hashes become aliases; hashes already merged into them follow.
+    let mut q = QueryBuilder::<Postgres>::new(
+        "INSERT INTO issue_hashes (project_id, hash, issue_id) SELECT project_id, fingerprint, ",
+    );
+    q.push_bind(id).push(" FROM issues");
+    push_ids(&mut q, &sources);
+    q.push(" ON CONFLICT (project_id, hash) DO UPDATE SET issue_id = EXCLUDED.issue_id");
+    q.build().execute(&mut *tx).await?;
+    for sql in [
+        "UPDATE issue_hashes SET issue_id = ",
+        "UPDATE reports SET issue_id = ",
+        "UPDATE events SET issue_id = ",
+        "UPDATE issue_comments SET issue_id = ",
+    ] {
+        run(sql).build().execute(&mut *tx).await?;
+    }
+    sqlx::query(
+        "UPDATE issues SET first_seen = $2, last_seen = $3, report_count = $4 WHERE id = $1",
+    )
+    .bind(id)
+    .bind(first)
+    .bind(last)
+    .bind(count)
+    .execute(&mut *tx)
+    .await?;
+    let mut q = QueryBuilder::<Postgres>::new("DELETE FROM issues");
+    push_ids(&mut q, &sources);
+    q.build().execute(&mut *tx).await?;
+    tx.commit().await?;
+    crate::spread::merge_issues(&s.valkey, id, &sources).await;
+    audit(
+        &s,
+        auth.user_id,
+        "issue.merge",
+        id,
+        json!({ "merged": sources, "report_count": count }),
+    )
+    .await;
+    Ok(Json(json!({ "id": id, "merged": sources.len() })))
 }
 
 #[derive(Deserialize)]

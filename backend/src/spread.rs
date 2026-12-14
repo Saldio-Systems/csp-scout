@@ -124,6 +124,26 @@ pub async fn issue_reporters(valkey: &ConnectionManager, ids: &[i64]) -> Option<
     }
 }
 
+/// After a merge: the target's visitor sketch takes in the merged issues' sketches. Best effort.
+pub async fn merge_issues(valkey: &ConnectionManager, target: i64, sources: &[i64]) {
+    let to = issue_key(target);
+    let mut pipe = redis::pipe();
+    pipe.cmd("PFMERGE")
+        .arg(&to)
+        .arg(sources.iter().map(|s| issue_key(*s)).collect::<Vec<_>>());
+    pipe.expire(&to, ISSUE_TTL).ignore();
+    for s in sources {
+        pipe.del(issue_key(*s)).ignore();
+    }
+    let mut conn = valkey.clone();
+    if !matches!(
+        tokio::time::timeout(TIMEOUT, pipe.query_async::<()>(&mut conn)).await,
+        Ok(Ok(()))
+    ) {
+        tracing::warn!("merging issue visitor estimates in valkey failed");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
