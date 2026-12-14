@@ -87,12 +87,12 @@ pub const FIELDS: &[FieldDef] = &[
 ];
 
 /// Sender tags from the report-uri query are addressed as `tag.<key>`.
-enum Column {
+pub(crate) enum Column {
     Field(&'static FieldDef),
     Tag(String),
 }
 
-fn column(name: &str) -> ApiResult<Column> {
+pub(crate) fn column(name: &str) -> ApiResult<Column> {
     if let Some(key) = name.strip_prefix("tag.") {
         let ok = (1..=32).contains(&key.len())
             && key
@@ -110,7 +110,7 @@ fn column(name: &str) -> ApiResult<Column> {
 }
 
 impl Column {
-    fn rollup(&self) -> bool {
+    pub(crate) fn rollup(&self) -> bool {
         matches!(self, Column::Field(f) if f.rollup)
     }
     fn kind(&self) -> Kind {
@@ -207,7 +207,7 @@ impl Filter {
         }
     }
 
-    fn fields(&self) -> ApiResult<Vec<&str>> {
+    pub(crate) fn fields(&self) -> ApiResult<Vec<&str>> {
         let mut out = vec![];
         self.visit(&mut out, 0)?;
         Ok(out)
@@ -231,7 +231,7 @@ impl Filter {
     }
 
     /// Appends the filter as SQL; every value is a bind parameter.
-    fn push(&self, q: &mut QueryBuilder<Postgres>) -> ApiResult<()> {
+    pub(crate) fn push(&self, q: &mut QueryBuilder<Postgres>) -> ApiResult<()> {
         match self {
             Filter::And { and: v } | Filter::Or { or: v } if v.is_empty() => {
                 q.push("TRUE");
@@ -411,7 +411,7 @@ impl Source {
             "bucket"
         }
     }
-    fn count(self) -> &'static str {
+    pub(crate) fn count(self) -> &'static str {
         if self == Source::Reports {
             "count(*)"
         } else {
@@ -427,7 +427,7 @@ impl Source {
 pub const MINUTE_RETENTION_DAYS: i64 = 8;
 
 /// Rollups when every filter field and every extra field is a rollup dimension, raw reports otherwise.
-fn plan(scope: &Scope, extra: &[&str], now: DateTime<Utc>) -> ApiResult<Source> {
+pub(crate) fn plan(scope: &Scope, extra: &[&str], now: DateTime<Utc>) -> ApiResult<Source> {
     let mut all_rollup = true;
     for name in scope
         .filter
@@ -449,7 +449,7 @@ fn plan(scope: &Scope, extra: &[&str], now: DateTime<Utc>) -> ApiResult<Source> 
 }
 
 /// `FROM <table> WHERE project AND time range AND filter`.
-fn base(select: &str, src: Source, scope: &Scope) -> ApiResult<QueryBuilder<Postgres>> {
+pub(crate) fn base(select: &str, src: Source, scope: &Scope) -> ApiResult<QueryBuilder<Postgres>> {
     let mut q = QueryBuilder::new(format!(
         "SELECT {select} FROM {} WHERE project_id = ",
         src.table()
@@ -468,7 +468,7 @@ fn base(select: &str, src: Source, scope: &Scope) -> ApiResult<QueryBuilder<Post
     Ok(q)
 }
 
-fn floor(t: DateTime<Utc>, step: i64) -> DateTime<Utc> {
+pub(crate) fn floor(t: DateTime<Utc>, step: i64) -> DateTime<Utc> {
     let s = t.timestamp();
     DateTime::from_timestamp(s - s.rem_euclid(step), 0).expect("valid timestamp")
 }
@@ -680,10 +680,10 @@ struct Series {
 }
 
 #[derive(Serialize)]
-struct Anomaly {
-    t: DateTime<Utc>,
-    value: i64,
-    baseline: f64,
+pub(crate) struct Anomaly {
+    pub t: DateTime<Utc>,
+    pub value: i64,
+    pub baseline: f64,
 }
 
 pub async fn timeseries(
@@ -752,7 +752,7 @@ pub async fn timeseries(
                 other.data.iter_mut().zip(data).for_each(|(a, b)| *a += b);
             }
         }
-        let anomalies = if src == Source::Reports { vec![] } else { anomalies(st, scope).await? };
+        let anomalies = if src == Source::Reports { vec![] } else { anomalies(&st.db, scope).await? };
         Ok(json!({ "step": step, "buckets": buckets, "series": series, "total": total, "anomalies": anomalies, "source": format!("{src:?}").to_lowercase() }))
     })
     .await
@@ -760,7 +760,7 @@ pub async fn timeseries(
 
 /// Hours whose volume is far above the same hour on the previous 7 days:
 /// robust z-score (value - median) / (1.4826 * MAD + 1) > 3 and at least 10 reports.
-async fn anomalies(s: &AppState, scope: &Scope) -> ApiResult<Vec<Anomaly>> {
+pub(crate) async fn anomalies(db: &sqlx::PgPool, scope: &Scope) -> ApiResult<Vec<Anomaly>> {
     let wide = Scope {
         from: floor(scope.from, 3600) - TimeDelta::days(7),
         ..scope.clone()
@@ -769,7 +769,7 @@ async fn anomalies(s: &AppState, scope: &Scope) -> ApiResult<Vec<Anomaly>> {
     q.push(" GROUP BY 1");
     let hourly: HashMap<DateTime<Utc>, i64> = q
         .build()
-        .fetch_all(&s.db)
+        .fetch_all(db)
         .await?
         .into_iter()
         .map(|r| (r.get(0), r.get(1)))

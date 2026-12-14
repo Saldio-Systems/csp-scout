@@ -4,7 +4,9 @@ const can = useCan()
 const link = useScopedLink()
 const links = computed(() => [
   { label: t('settings.projects'), icon: 'i-lucide-folder-key', to: link('/settings/projects') },
+  { label: t('settings.alerts'), icon: 'i-lucide-bell-ring', to: link('/settings/alerts') },
   ...(can('admin') ? [
+    { label: t('settings.integrations'), icon: 'i-lucide-plug', to: link('/settings/integrations') },
     { label: t('nav.users'), icon: 'i-lucide-users', to: link('/settings/users') },
     { label: t('settings.general'), icon: 'i-lucide-sliders-horizontal', to: link('/settings/general') },
     { label: t('nav.auditLog'), icon: 'i-lucide-scroll-text', to: link('/settings/audit') },

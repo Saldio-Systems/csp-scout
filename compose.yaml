@@ -52,6 +52,10 @@ services:
       RATE_LIMIT_IP: ${RATE_LIMIT_IP:-}
       RATE_LIMIT_KEY: ${RATE_LIMIT_KEY:-}
       INGEST_WRITERS: ${INGEST_WRITERS:-}
+      # Alerting: key for integration secrets, link target in messages, cap per integration and hour.
+      SECRETS_KEY: ${SECRETS_KEY:-}
+      PUBLIC_URL: ${PUBLIC_URL:-}
+      ALERT_MAX_PER_HOUR: ${ALERT_MAX_PER_HOUR:-}
       # Session cookie only over HTTPS (localhost counts as secure). false only for plain HTTP on other hosts.
       COOKIE_SECURE: ${COOKIE_SECURE:-true}
     read_only: true

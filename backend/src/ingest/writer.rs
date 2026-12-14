@@ -120,8 +120,9 @@ pub async fn flush(db: &PgPool, batch: &[Violation]) -> Result<Summary, sqlx::Er
     insert_reports(&mut tx, batch, &issue_ids).await?;
     upsert_rollup(&mut tx, "rollup_minute", 60, batch).await?;
     upsert_rollup(&mut tx, "rollup_hour", 3600, batch).await?;
-    upsert_dim_values(&mut tx, batch).await?;
+    let new_hosts = upsert_dim_values(&mut tx, batch).await?;
     upsert_policies(&mut tx, batch).await?;
+    insert_alert_events(&mut tx, &summary, &new_hosts).await?;
     tx.commit().await?;
     for v in batch {
         *summary.reports.entry(v.project_id).or_default() += 1;
@@ -339,10 +340,11 @@ async fn upsert_rollup(
     Ok(())
 }
 
+/// Returns the blocked hosts this batch saw first, per project: (project, host).
 async fn upsert_dim_values(
     tx: &mut Transaction<'_, Postgres>,
     batch: &[Violation],
-) -> Result<(), sqlx::Error> {
+) -> Result<Vec<(i64, String)>, sqlx::Error> {
     let rows = aggregate(batch, |v| {
         [
             ("directive", v.directive.as_str()),
@@ -364,6 +366,7 @@ async fn upsert_dim_values(
         .filter(|(_, value)| !value.is_empty())
         .map(move |(field, value)| (v.project_id, field, value))
     });
+    let mut new_hosts = vec![];
     for chunk in rows.chunks(CHUNK) {
         let mut q = QueryBuilder::<Postgres>::new(
             "INSERT INTO dim_values (project_id, field, value, first_seen, last_seen, report_count) ",
@@ -380,8 +383,58 @@ async fn upsert_dim_values(
             " ON CONFLICT (project_id, field, value) DO UPDATE SET
                 first_seen = LEAST(dim_values.first_seen, EXCLUDED.first_seen),
                 last_seen = GREATEST(dim_values.last_seen, EXCLUDED.last_seen),
-                report_count = dim_values.report_count + EXCLUDED.report_count",
+                report_count = dim_values.report_count + EXCLUDED.report_count
+              RETURNING project_id, field, value, report_count",
         );
+        let returned: Vec<(i64, String, String, i64)> =
+            q.build_query_as().fetch_all(&mut **tx).await?;
+        // As for issues: the row holds exactly this batch's count only if the batch created it.
+        for (project_id, field, value, total) in returned {
+            if field != "blocked_host" {
+                continue;
+            }
+            let key = (project_id, "blocked_host", value.as_str());
+            if let Ok(i) = chunk.binary_search_by(|(k, _, _)| k.cmp(&key))
+                && chunk[i].2.count == total
+            {
+                new_hosts.push((project_id, value));
+            }
+        }
+    }
+    Ok(new_hosts)
+}
+
+/// Outbox for alerting (ADR 0010): written in the batch transaction, so an event is stored
+/// exactly when its reports are.
+async fn insert_alert_events(
+    tx: &mut Transaction<'_, Postgres>,
+    summary: &Summary,
+    new_hosts: &[(i64, String)],
+) -> Result<(), sqlx::Error> {
+    let issues = summary.new_issues.iter().map(|i| ("issue.new", i)).chain(
+        summary
+            .regressed_issues
+            .iter()
+            .map(|i| ("issue.regressed", i)),
+    );
+    let rows: Vec<(i64, &str, Option<i64>, Option<&str>)> = issues
+        .map(|(kind, i)| (i.project_id, kind, Some(i.id), None))
+        .chain(
+            new_hosts
+                .iter()
+                .map(|(p, h)| (*p, "host.new", None, Some(h.as_str()))),
+        )
+        .collect();
+    for chunk in rows.chunks(CHUNK) {
+        let mut q = QueryBuilder::<Postgres>::new(
+            "INSERT INTO alert_events (project_id, kind, issue_id, value) ",
+        );
+        q.push_values(chunk, |mut b, (project, kind, issue, value)| {
+            b.push_bind(*project)
+                .push_bind(*kind)
+                .push_bind(*issue)
+                .push_bind(*value);
+        });
         q.build().execute(&mut **tx).await?;
     }
     Ok(())

@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "csp-scout: how a CSP report reaches the database",
+    "locale": "en",
+    "viewBox": [1060, 700],
+    "column_fit": "spread",
+    "quality_profile": "showcase",
+    "animation": "trace"
+  },
+  "participants": [
+    { "id": "browser", "type": "external", "label": "Browser", "sublabel": "reports a violation" },
+    { "id": "ingest", "type": "backend", "label": "Ingest handler", "sublabel": "POST /r/{key}" },
+    { "id": "valkey", "type": "messagebus", "label": "Valkey", "sublabel": "rate limit, pub/sub" },
+    { "id": "queue", "type": "messagebus", "label": "Writer queue", "sublabel": "mpsc, 4 shards" },
+    { "id": "writer", "type": "backend", "label": "Batch writer", "sublabel": "one per shard" },
+    { "id": "pg", "type": "database", "label": "PostgreSQL", "sublabel": "source of truth" },
+    { "id": "dispatcher", "type": "backend", "label": "Alert dispatcher", "sublabel": "every 10 s" }
+  ],
+  "segments": [
+    { "from": 162, "to": 376, "label": "Accept (synchronous)" },
+    { "from": 392, "to": 570, "label": "Write batch (one transaction)" },
+    { "from": 586, "to": 626, "label": "Afterwards" }
+  ],
+  "messages": [
+    { "from": "browser", "to": "ingest", "y": 180, "label": "POST /r/{key}, max. 256 KiB", "variant": "emphasis" },
+    { "from": "ingest", "to": "valkey", "y": 216, "label": "INCR rl:ip + rl:key", "variant": "security" },
+    { "from": "valkey", "to": "ingest", "y": 252, "label": "under limit (else 429)", "variant": "return" },
+    { "from": "ingest", "to": "pg", "y": 288, "label": "key → project (cached 60 s)", "variant": "default" },
+    { "from": "ingest", "to": "queue", "y": 324, "label": "parse, normalize → try_send", "variant": "emphasis", "note": "host allowlist checked, shard by fingerprint" },
+    { "from": "ingest", "to": "browser", "y": 360, "label": "204 (queue full: 503)", "variant": "return" },
+    { "from": "queue", "to": "writer", "y": 410, "label": "up to 1000 reports / 250 ms", "variant": "emphasis" },
+    { "from": "writer", "to": "pg", "y": 446, "label": "BEGIN, upsert issues", "variant": "emphasis" },
+    { "from": "writer", "to": "pg", "y": 482, "label": "reports, rollups, dim_values, policies", "variant": "default" },
+    { "from": "writer", "to": "pg", "y": 518, "label": "alert_events, COMMIT", "variant": "emphasis", "note": "outbox in the same transaction" },
+    { "from": "writer", "to": "valkey", "y": 554, "label": "PUBLISH cspscout:ingest", "variant": "dashed" },
+    { "from": "dispatcher", "to": "pg", "y": 604, "label": "read + delete alert_events", "variant": "dashed" }
+  ],
+  "activations": [
+    { "participant": "ingest", "from": 174, "to": 368, "type": "backend" },
+    { "participant": "valkey", "from": 210, "to": 258, "type": "messagebus" },
+    { "participant": "writer", "from": 404, "to": 562, "type": "backend" },
+    { "participant": "pg", "from": 440, "to": 526, "type": "database" }
+  ],
+  "cards": [
+    { "dot": "rose", "title": "Guarded entry", "items": ["Malformed key: 404 before Valkey or the database is asked", "Rate limit per IP and per key and minute", "Reports from a host outside the allowlist are dropped"] },
+    { "dot": "cyan", "title": "One batch, one transaction", "items": ["The browser never waits for the database", "Database errors: retry with 0.5 s to 10 s backoff", "Data the database refuses (SQLSTATE 22/23) is dropped"] },
+    { "dot": "emerald", "title": "Afterwards", "items": ["The Valkey publish feeds live updates (best effort)", "The dispatcher sends alerts to ntfy and webhooks"] }
+  ]
+}

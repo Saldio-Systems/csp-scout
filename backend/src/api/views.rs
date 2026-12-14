@@ -46,7 +46,7 @@ pub struct ViewBody {
     shared: Option<bool>,
 }
 
-fn check_name(name: &str) -> ApiResult<String> {
+pub(crate) fn check_name(name: &str) -> ApiResult<String> {
     let n = name.trim();
     if n.is_empty() || n.len() > 120 {
         return Err(ApiError::bad_request("name must be 1 to 120 characters"));

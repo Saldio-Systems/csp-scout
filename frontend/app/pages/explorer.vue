@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { DropdownMenuItem, TableColumn } from '@nuxt/ui'
-import type { ReportRow } from '~/utils/types'
+import type { Cond, ReportRow } from '~/utils/types'
 
 useHead({ title: `${t('nav.explorer')} · CSPScout` })
 const UBadge = resolveComponent('UBadge')
@@ -19,6 +19,15 @@ const paused = ref(false)
 const fresh = ref(new Set<number>())
 const openId = ref<number | null>(null)
 const saveOpen = ref(false)
+const can = useCan()
+
+/** The current filter, as the explorer applies it, becomes a threshold rule on the alerts page. */
+function createAlert() {
+  const s = state.value
+  const noise: Cond[] = s.noise ? [] : [{ field: 'is_noise', op: 'eq', value: false }]
+  useAlertDraft().value = [...s.conds, ...noise]
+  navigateTo(useScopedLink()('/settings/alerts'))
+}
 let seq = 0
 
 async function load(reset: boolean) {
@@ -157,6 +166,9 @@ async function exportAs(format: 'csv' | 'json') {
                   <UButton icon="i-lucide-download" :label="t('explorer.export')" color="neutral" variant="ghost" size="sm" :loading="exporting" />
                 </UDropdownMenu>
                 <UButton icon="i-lucide-bookmark-plus" :label="t('saveView.title')" color="neutral" variant="outline" size="sm" @click="saveOpen = true" />
+                <UTooltip v-if="can('analyst')" :text="t('alerts.createHint')">
+                  <UButton icon="i-lucide-bell-plus" :label="t('alerts.create')" color="neutral" variant="outline" size="sm" @click="createAlert" />
+                </UTooltip>
               </div>
             </div>
             <UAlert v-if="error" color="error" variant="subtle" :title="error" class="m-4" />

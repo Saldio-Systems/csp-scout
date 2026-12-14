@@ -1,4 +1,5 @@
 //! Background work: reload settings every minute, apply retention every hour.
+//! Alert dispatch runs on its own schedule (`alerts::dispatch`).
 //! Retention runs under an advisory lock, so with several instances only one deletes.
 
 use crate::api::admin::load_settings;
@@ -11,6 +12,7 @@ use std::time::Duration;
 
 const LOCK_ID: i64 = 0x6373_7073_636f_7574; // "cspscout"
 const BATCH: i64 = 5000;
+const DELIVERY_RETENTION_DAYS: i64 = 30;
 
 pub fn spawn(db: PgPool, ingest: Arc<Ingest>) {
     tokio::spawn(async move {
@@ -70,8 +72,21 @@ pub async fn retention(db: &PgPool) -> Result<(), sqlx::Error> {
             .execute(&mut *conn)
             .await?
             .rows_affected();
-        if raw + minute + hour + sessions > 0 {
-            tracing::info!(raw, minute, hour, sessions, "retention: old data deleted");
+        // Small table (capped per integration and hour): one statement is enough.
+        let deliveries = sqlx::query("DELETE FROM alert_deliveries WHERE created_at < $1")
+            .bind(now - TimeDelta::days(DELIVERY_RETENTION_DAYS))
+            .execute(&mut *conn)
+            .await?
+            .rows_affected();
+        if raw + minute + hour + sessions + deliveries > 0 {
+            tracing::info!(
+                raw,
+                minute,
+                hour,
+                sessions,
+                deliveries,
+                "retention: old data deleted"
+            );
         }
         Ok::<_, sqlx::Error>(())
     }

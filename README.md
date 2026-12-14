@@ -31,6 +31,12 @@ The screenshots show 14 days of generated demo data for `shop.example.com`, `www
 | Database | PostgreSQL 18 (default) or pgrust | – |
 | Cache and realtime | Valkey | – |
 
+How a CSP report travels from the browser into the database:
+
+![A CSP report: accepted by the ingest handler, queued, written by a batch writer in one PostgreSQL transaction, then picked up by the alert dispatcher](docs/diagrams/ingest-flow.gif)
+
+The diagram source is [`docs/diagrams/ingest-flow.sequence.json`](docs/diagrams/ingest-flow.sequence.json) (rendered with Archify).
+
 Why it is built this way: [Architecture Decision Records](docs/adr/README.md).
 
 ## Quickstart (everything in containers)
@@ -111,8 +117,8 @@ It must be changed on first login. An admin creates further users under *Setting
 | Role | May |
 |---|---|
 | Viewer | read the dashboard, explorer and issues, export |
-| Analyst | additionally: set issue status, comment, save and share views |
-| Admin | additionally: users, projects, ingest keys, settings, audit log |
+| Analyst | additionally: set issue status, comment, save and share views, manage alert rules |
+| Admin | additionally: users, projects, ingest keys, integrations, settings, audit log |
 
 Security: passwords are hashed with Argon2id (64 MiB, 3 iterations) and need at least 12 characters and a zxcvbn score of 3 or more. The session cookie is `HttpOnly`, `SameSite=Strict` and `Secure` (with the `__Host-Http-` prefix) and ends with the browser session. On the server it expires after 8 hours idle and after 7 days at most. Write requests must come from the same origin. After 5 failed attempts per user (20 per IP) the login is locked with exponential backoff, for at most 15 minutes.
 
@@ -126,6 +132,41 @@ Set `COOKIE_SECURE=false` only when the UI is reached over plain HTTP on a host 
 - **Issues:** identical violations are grouped. You get triage status, regression detection (resolved and seen again), comments and bulk actions.
 - **Live:** new reports appear within 1–3 s. New issues and regressions show up as notifications.
 - **Search:** `Ctrl+K` / `⌘K` opens the command palette (pages, views, open issues).
+
+## Alerts
+
+CSP Scout sends a message when something matters. An admin adds **integrations** under *Settings → Integrations*; analysts add **alert rules** per project under *Settings → Alerts* (or *Create alert* in the explorer, which takes the current filter). A rule sends to one or more integrations at once.
+
+| Trigger | Fires when |
+|---|---|
+| New issue | a violation is seen for the first time in the project |
+| Regressed issue | a resolved issue fires again |
+| New blocked host | a blocked host appears for the first time in the project |
+| Threshold | more than N reports match the filter within W minutes; one message when it starts, one when it ends |
+| Volume anomaly | an hour has far more reports than the same hour on the previous 7 days; checked once per hour |
+
+Events found in the same 10 s are bundled into one message per rule and integration, and each integration sends at most `ALERT_MAX_PER_HOUR` (default 30) messages per hour. Messages contain the project, directive, blocked kind, hosts and counts, never paths, URLs, samples or query strings. With `PUBLIC_URL` set, they link back to the issue or explorer. Failed deliveries are retried after 30 s, 2, 10 and 30 minutes and 1 hour; the delivery log of each rule and integration shows what was sent.
+
+Setup:
+
+1. Set `SECRETS_KEY` in `.env` (`openssl rand -base64 32`) and keep it with your backups. Tokens and signing secrets are stored encrypted with it and never shown again.
+2. Set `PUBLIC_URL` to the address of the UI.
+3. Add an integration and click *Send test*.
+
+**ntfy** ([ntfy.sh](https://ntfy.sh) or self-hosted): server URL, topic, optional access token or username and password. On ntfy.sh anyone who knows a topic can read it: use a hard-to-guess topic or a token. To try it locally: `docker run -p 8090:80 binwiederhier/ntfy serve`, server `http://localhost:8090`.
+
+**Webhook:** a `POST` with JSON (`"version": 1`, `trigger`, `state`, `severity`, `title`, `body`, `url`, `project`, `rule`, `items`, `total`), signed per [Standard Webhooks](https://www.standardwebhooks.com/). The signing secret (`whsec_…`) is shown once when the integration is created. Verify a request like this:
+
+```python
+import base64, hashlib, hmac
+def verify(secret, headers, body):
+    key = base64.b64decode(secret.removeprefix("whsec_"))
+    signed = f"{headers['webhook-id']}.{headers['webhook-timestamp']}.{body}".encode()
+    expected = base64.b64encode(hmac.new(key, signed, hashlib.sha256).digest()).decode()
+    return any(hmac.compare_digest(f"v1,{expected}", s) for s in headers["webhook-signature"].split())
+```
+
+`webhook-id` stays the same on retries, so receivers can drop duplicates. An optional auth header (e.g. `Authorization: Bearer …`) is sent as well. Integration targets are not restricted: an admin can point them at internal addresses (see [ADR 0010](docs/adr/0010-alerting-integrations-rules-and-outbox.md)).
 
 ## Sender metadata
 
