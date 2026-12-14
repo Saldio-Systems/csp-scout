@@ -32,3 +32,4 @@ An ADR records one architecture decision: the context that forced it, what we de
 | [0016](0016-error-grouping-v1.md) | Error grouping v1 after Sentry's stack-trace rules, versioned per issue | Accepted |
 | [0017](0017-logs-spans-and-sessions-in-postgresql.md) | Logs, spans and sessions in PostgreSQL | Proposed |
 | [0018](0018-stable-user-id-hmac-for-sentry-events.md) | Stable HMAC for Sentry `user.id`, with its own secret | Accepted |
+| [0019](0019-release-pipeline-and-supply-chain.md) | Draft releases from a release branch, static binaries and attested images on GHCR | Proposed |
