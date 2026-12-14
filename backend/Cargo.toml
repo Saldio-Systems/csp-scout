@@ -33,6 +33,10 @@ url = "2.5"
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 zxcvbn = "3"
 
+# musl's allocator serializes threads; the static release binaries use mimalloc instead.
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc = "0.1.52"
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
