@@ -17,7 +17,8 @@ use std::sync::{Arc, Mutex};
 /// (project, debug ID)
 pub type Key = (i64, String);
 
-/// Parsed maps are several times their file size: this bounds the files kept in memory.
+/// Parsed maps are several times their file size: this bounds the files kept in memory, and
+/// the files loaded per batch (a larger map is never loaded and its frames stay minified).
 // shortcut: the whole cache is dropped when it is full; an LRU when hit rates say so.
 const CACHE_BYTES: usize = 48 * 1024 * 1024;
 /// Debug IDs looked up in the database per batch; the rest stay minified this time.
@@ -107,22 +108,27 @@ impl Symbolicator {
         keys: &[Key],
     ) -> Result<Vec<(Key, Arc<Map>)>, Box<dyn std::error::Error>> {
         let mut q = QueryBuilder::<Postgres>::new(
-            "SELECT project_id, debug_id, kind, blob_key FROM artifacts WHERE ",
+            "SELECT project_id, debug_id, kind, blob_key, size FROM artifacts WHERE ",
         );
         where_keys(&mut q, keys);
-        let rows: Vec<(i64, String, String, String)> =
+        let rows: Vec<(i64, String, String, String, i64)> =
             q.build_query_as().fetch_all(&self.db).await?;
-        let mut files: HashMap<Key, (Option<String>, Option<String>)> = HashMap::new();
-        for (project, id, kind, blob) in rows {
+        let mut files: HashMap<Key, (Option<String>, Option<String>, usize)> = HashMap::new();
+        for (project, id, kind, blob, size) in rows {
             let e = files.entry((project, id)).or_default();
+            e.2 += usize::try_from(size).unwrap_or(usize::MAX);
             match kind.as_str() {
                 "source_map" => e.0 = Some(blob),
                 _ => e.1 = Some(blob),
             }
         }
+        // Sizes come from the rows, so nothing over the budget is downloaded at all.
+        let sizes = files.iter().map(|(k, f)| (k.clone(), f.2)).collect();
         let mut out = vec![];
-        for (key, (map, minified)) in files {
-            let Some(map) = map else { continue };
+        for key in within_budget(sizes, CACHE_BYTES) {
+            let Some((Some(map), minified, _)) = files.remove(&key) else {
+                continue;
+            };
             let map = self.blobs.get(&BlobPath::from(map)).await?.bytes().await?;
             let minified = match minified {
                 Some(m) => Some(self.blobs.get(&BlobPath::from(m)).await?.bytes().await?),
@@ -153,6 +159,22 @@ impl Symbolicator {
         q.build().execute(&self.db).await?;
         Ok(())
     }
+}
+
+/// Keys to load, in order, as long as their files fit into `budget` bytes together.
+fn within_budget(sizes: Vec<(Key, usize)>, budget: usize) -> Vec<Key> {
+    let mut used = 0usize;
+    let mut keep = vec![];
+    for (k, size) in sizes {
+        match used.checked_add(size).filter(|u| *u <= budget) {
+            Some(u) => {
+                used = u;
+                keep.push(k);
+            }
+            None => tracing::debug!(debug_id = %k.1, size, "source map over the load budget"),
+        }
+    }
+    keep
 }
 
 fn where_keys(q: &mut QueryBuilder<Postgres>, keys: &[Key]) {
@@ -369,6 +391,14 @@ mod tests {
         // No map for the SDK bundle: that frame stays as sent.
         assert_eq!(frames[0]["function"], "HTMLButtonElement.r");
         assert!(frames[0]["filename"].as_str().unwrap().contains("vendor-"));
+    }
+
+    #[test]
+    fn loads_stop_at_the_byte_budget() {
+        let k = |id: &str| (1, id.to_owned());
+        let sizes = vec![(k("a"), 30), (k("huge"), 101), (k("b"), 75), (k("c"), 10)];
+        // `huge` alone is over the budget, `b` no longer fits after `a`; `c` still does.
+        assert_eq!(within_budget(sizes, 100), [k("a"), k("c")]);
     }
 
     #[test]
