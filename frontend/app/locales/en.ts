@@ -500,7 +500,7 @@ export default {
     username: 'Username',
     token: 'Access token',
     password: 'Password',
-    secretKeep: 'Stored. Leave empty to keep it.',
+    secretKeep: 'Stored. Leave empty to keep it (a new server or URL needs it again).',
     url: 'URL',
     authHeader: 'Auth header (optional)',
     authHeaderHelp: 'Header name, e.g. Authorization',

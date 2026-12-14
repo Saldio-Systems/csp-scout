@@ -501,7 +501,7 @@ const de: typeof en = {
     username: 'Benutzername',
     token: 'Access-Token',
     password: 'Passwort',
-    secretKeep: 'Gespeichert. Leer lassen, um es zu behalten.',
+    secretKeep: 'Gespeichert. Leer lassen, um es zu behalten (bei neuem Server oder neuer URL neu eingeben).',
     url: 'URL',
     authHeader: 'Auth-Header (optional)',
     authHeaderHelp: 'Header-Name, z. B. Authorization',

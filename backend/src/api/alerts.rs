@@ -331,6 +331,7 @@ pub async fn update_integration(
     }
     // Without the key the stored secrets are lost: the checks below ask for them again.
     let mut secrets = s.alerts.open(secret.as_deref()).unwrap_or_default();
+    forget_credentials_on_new_target(&kind, &config, b.config.as_ref(), &mut secrets);
     let touched = b.secrets_touched();
     b.secrets.apply(&mut secrets)?;
     let signing_secret =
@@ -371,6 +372,24 @@ pub async fn update_integration(
     )
     .await;
     Ok(Json(json!({ "signing_secret": signing_secret })))
+}
+
+/// Stored credentials only go to the host they were entered for: when the
+/// target changes, the admin must enter them again (otherwise a write-only
+/// token could be read back by pointing the integration at one's own server).
+/// The webhook signing secret stays: it is ours and was already shown.
+fn forget_credentials_on_new_target(
+    kind: &str,
+    old: &Value,
+    new: Option<&Value>,
+    secrets: &mut Secrets,
+) {
+    let field = if kind == "ntfy" { "server" } else { "url" };
+    if new.is_some_and(|n| n.get(field) != old.get(field)) {
+        secrets.token = None;
+        secrets.password = None;
+        secrets.header_value = None;
+    }
 }
 
 impl IntegrationBody {
@@ -1068,5 +1087,46 @@ mod tests {
             .apply(&mut s)
             .is_err()
         );
+    }
+
+    #[test]
+    fn new_target_forgets_credentials() {
+        let full = || Secrets {
+            token: Some("t".into()),
+            password: Some("p".into()),
+            header_value: Some("h".into()),
+            signing_secret: Some("whsec_x".into()),
+        };
+        let old = json!({ "server": "https://ntfy.sh", "topic": "a" });
+        let mut s = full();
+        forget_credentials_on_new_target(
+            "ntfy",
+            &old,
+            Some(&json!({ "server": "https://ntfy.sh", "topic": "b" })),
+            &mut s,
+        );
+        assert_eq!(s.token.as_deref(), Some("t"), "same server keeps the token");
+        forget_credentials_on_new_target("ntfy", &old, None, &mut s);
+        assert_eq!(
+            s.token.as_deref(),
+            Some("t"),
+            "no config change keeps the token"
+        );
+        forget_credentials_on_new_target(
+            "ntfy",
+            &old,
+            Some(&json!({ "server": "https://evil.example" })),
+            &mut s,
+        );
+        assert_eq!((s.token, s.password, s.header_value), (None, None, None));
+        let mut s = full();
+        forget_credentials_on_new_target(
+            "webhook",
+            &json!({ "url": "https://a.example/h" }),
+            Some(&json!({ "url": "https://b.example/h" })),
+            &mut s,
+        );
+        assert_eq!(s.header_value, None);
+        assert_eq!(s.signing_secret.as_deref(), Some("whsec_x"));
     }
 }
