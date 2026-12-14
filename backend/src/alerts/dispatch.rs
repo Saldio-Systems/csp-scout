@@ -432,13 +432,13 @@ fn next_step(attempts_before: i32, outcome: &Outcome) -> (&'static str, Option<i
 }
 
 async fn deliver_due(db: &PgPool, cfg: &Config) -> Result<(), sqlx::Error> {
+    // Due by the database clock: it set next_attempt_at on insert, the app clock may lag it.
     let due: Vec<Due> = sqlx::query_as(
         "SELECT d.id, d.integration_id, d.kind, d.message, d.attempts, i.kind AS integration_kind,
                 i.config, i.secret, i.enabled
          FROM alert_deliveries d JOIN integrations i ON i.id = d.integration_id
-         WHERE d.status = 'pending' AND d.next_attempt_at <= $1 ORDER BY d.id LIMIT $2",
+         WHERE d.status = 'pending' AND d.next_attempt_at <= now() ORDER BY d.id LIMIT $1",
     )
-    .bind(Utc::now())
     .bind(SENDS_PER_TICK)
     .fetch_all(db)
     .await?;
