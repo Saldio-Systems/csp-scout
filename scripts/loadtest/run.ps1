@@ -1,19 +1,17 @@
 <#
 .SYNOPSIS
-  Same load test against PostgreSQL and pgrust, one after the other, each on a fresh database.
-  Metrics go to Prometheus (label engine=postgres|pgrust), dashboards in Grafana, a comparison
-  table in scripts/loadtest/results/compare.md.
+  Load test against PostgreSQL on a fresh database. Metrics go to Prometheus (label engine=postgres),
+  dashboards in Grafana, a result table in scripts/loadtest/results/compare.md.
 .EXAMPLE
-  ./scripts/loadtest/run.ps1 -Keep                             # last engine stays up, login printed at the end
-  ./scripts/loadtest/run.ps1                                   # 5 min each, 2000 ingest req/s, 10 query req/s
-  ./scripts/loadtest/run.ps1 -Engines pgrust -Duration 1m -IngestRate 5000
+  ./scripts/loadtest/run.ps1 -Keep                             # stack stays up, login printed at the end
+  ./scripts/loadtest/run.ps1                                   # 5 min, 2000 ingest req/s, 10 query req/s
+  ./scripts/loadtest/run.ps1 -Duration 1m -IngestRate 5000
 #>
 param(
-    [string[]]$Engines = @('postgres', 'pgrust'),
     [string]$Duration = '5m',
     [int]$IngestRate = 2000,
     [int]$QueryRate = 10,
-    # Leave the last engine's stack running (login is printed at the end) to look at the data in the UI.
+    # Leave the stack running (login is printed at the end) to look at the data in the UI.
     [switch]$Keep
 )
 # Continue, not Stop: Windows PowerShell 5.1 turns compose's progress output on stderr into errors. Exit codes are checked.
@@ -24,7 +22,7 @@ Set-Location $root
 $here = "$root/scripts/loadtest"
 New-Item -ItemType Directory -Force "$here/results" | Out-Null
 
-$images = @{ postgres = 'docker.io/library/postgres:18-alpine'; pgrust = 'docker.io/malisper/pgrust:v0.4-beta' }
+$Engines = @('postgres')
 $port = if ($env:HTTP_PORT) { $env:HTTP_PORT } else { '8080' }
 # Throwaway credentials: every run starts on an empty database. Override .env values.
 $env:POSTGRES_PASSWORD = "lt-$([guid]::NewGuid())"
@@ -65,7 +63,7 @@ foreach ($e in $Engines) {
     Write-Host "== ${e}: fresh stack" -ForegroundColor Cyan
     Compose rm -sf db valkey backend frontend envoy
     podman volume rm -f "cspscout-loadtest-$e" cspscout_valkey-data | Out-Null
-    $env:DB_IMAGE = $images[$e]; $env:DB_VOLUME = "cspscout-loadtest-$e"
+    $env:DB_VOLUME = "cspscout-loadtest-$e"
     Compose up -d db valkey backend frontend envoy
     Wait-Ready
     Set-Engine $e

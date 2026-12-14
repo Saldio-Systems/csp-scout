@@ -1,6 +1,6 @@
 # 0001. Keep the database layer compatible with PostgreSQL 18 and pgrust
 
-- Status: Accepted
+- Status: Superseded by [0020](0020-postgresql-18-only.md)
 - Date: 2026-12-12
 
 ## Context

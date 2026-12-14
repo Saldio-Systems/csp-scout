@@ -195,27 +195,7 @@ async fn delete_batched(
     let mut total = 0;
     loop {
         let by_id = matches!(table, "reports" | "events");
-        let n = if table == "events" {
-            // pgrust refuses `DELETE … WHERE id IN (SELECT … LIMIT)` on this table: two steps.
-            let ids: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                "SELECT id FROM events WHERE {time} < $1 LIMIT {BATCH}"
-            )))
-            .bind(before)
-            .fetch_all(&mut *conn)
-            .await?;
-            if ids.is_empty() {
-                0
-            } else {
-                let mut q =
-                    sqlx::QueryBuilder::<sqlx::Postgres>::new("DELETE FROM events WHERE id IN (");
-                let mut sep = q.separated(", ");
-                for id in &ids {
-                    sep.push_bind(*id);
-                }
-                q.push(")");
-                q.build().execute(&mut *conn).await?.rows_affected()
-            }
-        } else if by_id {
+        let n = if by_id {
             let sql = format!(
                 "DELETE FROM {table} WHERE id IN (SELECT id FROM {table} WHERE {time} < $1 LIMIT {BATCH})"
             );

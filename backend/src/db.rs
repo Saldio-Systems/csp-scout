@@ -20,12 +20,9 @@ pub async fn connect() -> PgPool {
         .acquire_timeout(Duration::from_secs(5))
         .after_connect(|conn, _| {
             Box::pin(async move {
-                if let Err(e) = sqlx::query("SET statement_timeout = '30s'")
+                sqlx::query("SET statement_timeout = '30s'")
                     .execute(conn)
-                    .await
-                {
-                    tracing::warn!(error = %e, "statement_timeout not supported, queries run unbounded");
-                }
+                    .await?;
                 Ok(())
             })
         })

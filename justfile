@@ -37,7 +37,7 @@ test: test-backend test-frontend
 test-backend:
     cargo test
 
-# Integration tests against the dev-deps containers (PostgreSQL or pgrust, see DB_IMAGE)
+# Integration tests against the dev-deps containers (PostgreSQL and Valkey)
 [working-directory: 'backend']
 test-db $PGHOST="127.0.0.1" $PGUSER=env("POSTGRES_USER", "cspscout") $PGPASSWORD=env("POSTGRES_PASSWORD", "") $PGDATABASE=env("POSTGRES_DB", "cspscout") $PGSSLMODE="disable" $VALKEY_URL="redis://127.0.0.1:6379":
     cargo test -- --include-ignored
@@ -53,12 +53,12 @@ lint-backend:
     cargo fmt --check
     cargo clippy --all-targets -- -D warnings
 
-# Load test PostgreSQL vs. pgrust (5 min each) with Prometheus/Grafana, see README
+# Load test against PostgreSQL (5 min) with Prometheus/Grafana, see README
 [windows]
 loadtest *args:
     ./scripts/loadtest/run.ps1 {{args}}
 
-# Same on Linux/macOS (bash); accepts the same parameters, e.g. just loadtest -Engines pgrust -Duration 1m
+# Same on Linux/macOS (bash); accepts the same parameters, e.g. just loadtest -Duration 1m
 [unix]
 loadtest *args:
     ./scripts/loadtest/run.sh {{args}}

@@ -38,19 +38,11 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
 
-  # Integration tests run against both engines: the schema must stay compatible with both.
   backend-db:
-    name: backend-db (${{ matrix.db.name }})
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        db:
-          - { name: postgres, image: "docker.io/library/postgres:18-alpine" }
-          - { name: pgrust, image: "docker.io/malisper/pgrust:v0.4-beta" }
     services:
       db:
-        image: ${{ matrix.db.image }}
+        image: docker.io/library/postgres:18-alpine
         env:
           POSTGRES_PASSWORD: ci-only
         ports: ["5432:5432"]
