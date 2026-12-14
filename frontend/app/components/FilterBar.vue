@@ -42,7 +42,7 @@ const usesPickList = computed(() => isPick.value && (op.value === 'in' || op.val
 
 const fieldItems = computed(() => {
   const items = fields.value
-    .filter((f) => (f.name !== 'is_noise' || props.hideNoiseToggle) && (!props.only || props.only.includes(f.name)))
+    .filter((f) => (f.name !== 'is_noise' || props.hideNoiseToggle) && (props.only ? props.only.includes(f.name) : !f.issue_only))
     .map((f) => ({ label: fieldLabel(f.name), value: f.name }))
   const q = search.value.trim().toLowerCase()
   const tag = q.startsWith('tag.') ? q.slice(4).replace(/[^a-z0-9_.-]/g, '') : ''

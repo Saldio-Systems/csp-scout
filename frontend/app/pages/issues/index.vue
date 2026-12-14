@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import type { DropdownMenuItem, TableColumn } from '@nuxt/ui'
-import type { Issue, IssueStatus } from '~/utils/types'
+import type { Issue, IssueStatus, Level, ReportType } from '~/utils/types'
 
 useHead({ title: `${t('nav.issues')} · CSPScout` })
 const StatusBadge = resolveComponent('StatusBadge')
 const UCheckbox = resolveComponent('UCheckbox')
+const UBadge = resolveComponent('UBadge')
 const { state, tick } = useScope()
 const can = useCan()
 const toast = useToast()
@@ -18,7 +19,7 @@ const TABS = [
   { value: 'investigating', label: t('status.investigating'), statuses: ['investigating'] },
   { value: 'regressed', label: t('status.regressed'), statuses: ['regressed'] },
   { value: 'resolved', label: t('status.resolved'), statuses: ['resolved'] },
-  { value: 'ignored', label: t('status.ignored'), statuses: ['ignored'] },
+  { value: 'archived', label: t('status.archived'), statuses: ['archived'] },
   { value: 'all', label: t('issues.all'), statuses: [] },
 ] as const
 const tab = computed({
@@ -28,6 +29,13 @@ const tab = computed({
 const sort = ref<'last_seen' | 'first_seen' | 'count'>('last_seen')
 const q = ref('')
 const hideNoise = ref(true)
+const reportType = ref<ReportType | 'all'>('all')
+const level = ref<Level | 'all'>('all')
+const onlyMine = ref(false)
+const typeItems = [
+  { label: t('issues.allTypes'), value: 'all' }, { label: t('reportType.csp'), value: 'csp' }, { label: t('reportType.error'), value: 'error' },
+]
+const levelItems = [{ label: t('issues.allLevels'), value: 'all' }, ...Object.entries(LEVEL).map(([value, l]) => ({ label: l.label, value }))]
 const PAGE = 50
 const page = ref(0)
 
@@ -47,6 +55,8 @@ async function load() {
       body: {
         project: state.value.project, status: TABS.find((t) => t.value === tab.value)!.statuses, sort: sort.value,
         q: q.value || undefined, hide_noise: hideNoise.value, limit: PAGE, offset: page.value * PAGE,
+        report_type: reportType.value === 'all' ? undefined : reportType.value,
+        level: level.value === 'all' ? [] : [level.value], assigned_to_me: onlyMine.value,
       },
     })
     if (mine !== seq) return
@@ -64,7 +74,7 @@ watch(q, () => {
   clearTimeout(debounce)
   debounce = setTimeout(() => { page.value = 0; load() }, 250)
 })
-watch([tab, sort, hideNoise, () => state.value.project], () => { page.value = 0; selected.value = new Set(); load() })
+watch([tab, sort, hideNoise, reportType, level, onlyMine, () => state.value.project], () => { page.value = 0; selected.value = new Set(); load() })
 watch([page, tick], load, { immediate: true })
 onLive('issue.new', load)
 onLive('issue.regressed', load)
@@ -91,11 +101,10 @@ async function bulk(status: IssueStatus) {
     toast.add({ title: t('common.changeFailed'), description: errorMessage(e), color: 'error' })
   }
 }
-const bulkItems: DropdownMenuItem[] = (['investigating', 'resolved', 'ignored', 'new'] as IssueStatus[]).map((s) => ({
+const bulkItems: DropdownMenuItem[] = (['investigating', 'resolved', 'archived', 'new'] as IssueStatus[]).map((s) => ({
   label: t('issues.markAs', { status: STATUS[s]!.label }), onSelect: () => bulk(s),
 }))
 
-const title = (i: Issue) => i.blocked_host || KIND_LABEL[i.blocked_kind] || i.blocked_kind
 const columns = computed<TableColumn<Issue>[]>(() => [
   ...(can('analyst') ? [{
     id: 'select',
@@ -112,11 +121,16 @@ const columns = computed<TableColumn<Issue>[]>(() => [
   {
     id: 'title', header: t('issues.violation'),
     cell: ({ row }) => h('div', { class: 'min-w-0 max-w-[28rem]' }, [
-      h('div', { class: 'mono truncate font-medium text-highlighted' }, title(row.original)),
-      h('div', { class: 'truncate text-xs text-muted' }, `${row.original.directive} · ${row.original.document_host}${row.original.source_file ? ` · ${row.original.source_file}` : ''}`),
+      h('div', { class: 'flex items-center gap-2' }, [
+        h(UBadge, { label: t(`reportType.${row.original.report_type}`), color: row.original.report_type === 'error' ? LEVEL[row.original.level]?.color ?? 'neutral' : 'neutral', variant: 'outline', size: 'sm' }),
+        h('span', { class: 'mono truncate font-medium text-highlighted' }, row.original.title),
+      ]),
+      h('div', { class: 'truncate text-xs text-muted' }, row.original.report_type === 'csp'
+        ? `${row.original.document_host}${row.original.source_file ? ` · ${row.original.source_file}` : ''}`
+        : row.original.culprit),
     ]),
   },
-  { accessorKey: 'report_count', header: t('dashboard.reports'), cell: ({ row }) => h('span', { class: 'tabular' }, short(row.original.report_count)) },
+  { accessorKey: 'report_count', header: t('issues.count'), cell: ({ row }) => h('span', { class: 'tabular' }, short(row.original.report_count)) },
   { accessorKey: 'reporters', header: t('issues.visitors'), cell: ({ row }) => h('span', { class: 'tabular text-muted' }, short(row.original.reporters)) },
   { accessorKey: 'first_seen', header: t('issues.first'), cell: ({ row }) => h('span', { class: 'whitespace-nowrap text-muted', title: dateTime(row.original.first_seen) }, ago(row.original.first_seen)) },
   { accessorKey: 'last_seen', header: t('issues.last'), cell: ({ row }) => h('span', { class: 'whitespace-nowrap', title: dateTime(row.original.last_seen) }, ago(row.original.last_seen)) },
@@ -138,7 +152,10 @@ const columns = computed<TableColumn<Issue>[]>(() => [
       <div class="flex flex-wrap items-center gap-2">
         <UInput v-model="q" icon="i-lucide-search" :placeholder="t('issues.searchPlaceholder')" class="w-72" spellcheck="false" :aria-label="t('issues.search')" />
         <USelect v-model="sort" :items="[{ label: t('issues.lastSeen'), value: 'last_seen' }, { label: t('issues.firstSeen'), value: 'first_seen' }, { label: t('issues.mostReports'), value: 'count' }]" class="w-44" :aria-label="t('issues.sort')" />
-        <USwitch v-model="hideNoise" :label="t('issues.hideExtensions')" size="sm" />
+        <USelect v-model="reportType" :items="typeItems" class="w-36" :aria-label="t('issues.type')" />
+        <USelect v-model="level" :items="levelItems" class="w-36" :aria-label="t('issues.level')" />
+        <USwitch v-model="onlyMine" :label="t('issues.assignedToMe')" size="sm" />
+        <USwitch v-model="hideNoise" :label="t('issues.hideExtensions')" :disabled="reportType === 'error'" size="sm" />
         <div v-if="selected.size" class="ml-auto flex items-center gap-2">
           <span class="text-sm text-muted">{{ t('filter.selected', { n: selected.size }) }}</span>
           <UDropdownMenu :items="bulkItems">

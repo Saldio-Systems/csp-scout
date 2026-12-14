@@ -134,11 +134,13 @@ pub fn routes() -> axum::Router<AppState> {
         .route("/api/reports/{id}", get(query::report_detail))
         .route("/api/issues", post(issues::list))
         .route("/api/issues/bulk", post(issues::bulk_status))
+        .route("/api/issues/assignees", get(issues::assignees))
         .route(
             "/api/issues/{id}",
             get(issues::detail).patch(issues::update),
         )
         .route("/api/issues/{id}/comments", post(issues::comment))
+        .route("/api/issues/{id}/merge", post(issues::merge))
         .route("/api/views", get(views::list).post(views::create))
         .route(
             "/api/views/{id}",

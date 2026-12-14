@@ -1,6 +1,6 @@
 # 0016. Error grouping v1 after Sentry's stack-trace rules, versioned per issue
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-14
 
 ## Context

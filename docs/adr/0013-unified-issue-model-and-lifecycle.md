@@ -1,6 +1,6 @@
 # 0013. One issue model for CSP and Sentry, error events in their own table
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-14
 
 ## Context
@@ -14,8 +14,11 @@ Sentry error events have different data (exception chain, stack frames, breadcru
 We will keep one `issues` table for every issue type, told apart by `report_type`, and store Sentry error and feedback events in a new `events` table.
 
 - `issues` gets `report_type` (shared with #13), generic `title`, `culprit`, `level`, `platform`, and lifecycle columns: `priority`, `assignee_id`, archive conditions (until a time / until N more events), `resolved_in_release`, `grouping_version`. CSP columns stay and are empty for other types.
-- `issue_hashes(project_id, hash, issue_id)` maps grouping hashes to issues, so a merge points several hashes at one issue.
-- `events` holds hot columns (time, level, release, environment, browser, OS, trace ID, replay ID, user hash) and the normalized event as `jsonb`.
+- `report_type` is a CHECK (`csp`, `error`); #13 extends the list.
+- An issue's own grouping hash stays in `issues.fingerprint`. `issue_hashes(project_id, hash, issue_id)` holds only the hashes of issues merged into another one, so a merge points several hashes at one issue without copying every fingerprint.
+- Merge: same project and same `report_type` only. The target keeps its id; hashes, reports, events and comments move to it; counts are added up; sources are deleted; the merge is audited. There is no unmerge.
+- `releases(project_id, version, first_seen, last_seen)` plus `issues.first_release`/`last_release`. "Resolve in next release" regresses only on an event whose release was first seen after `resolved_at`; events without a release never regress such an issue.
+- `events` holds hot columns (time, level, release, environment, browser, OS, trace ID, replay ID, user hash) and the normalized event as `jsonb`. Events are deleted after 90 days.
 - The lifecycle applies to all issue types: resolve, resolve in next release, archive, priority (derived from the level, then manual), assign, merge. "Ignored" becomes "archived".
 - Alerts, the stream and the UI use `title`/`culprit`, so every issue type can be shown the same way.
 

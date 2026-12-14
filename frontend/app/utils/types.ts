@@ -5,7 +5,11 @@ export type Op = 'eq' | 'neq' | 'in' | 'not_in' | 'contains' | 'starts_with' | '
 export interface Cond { field: string; op: Op; value?: unknown }
 export type Filter = Cond | { and: Filter[] } | { or: Filter[] } | { not: Filter }
 
-export interface FieldDef { name: string; label: string; rollup: boolean; kind: 'text' | 'bool' | 'int'; pick: boolean }
+export interface FieldDef {
+  name: string; label: string; rollup: boolean; kind: 'text' | 'bool' | 'int'; pick: boolean
+  /** Exists on issues only (alert rules on issue events), not on reports. */
+  issue_only?: boolean
+}
 
 export interface Project {
   id: number; slug: string; name: string; allowed_hosts: string[]; privacy_level: 'strict' | 'identified'
@@ -39,12 +43,24 @@ export interface ReportDetail extends ReportRow {
   tags: Record<string, string>; raw: unknown; policy: string | null; issue_status: string | null; reporter: string | null
 }
 
-export type IssueStatus = 'new' | 'investigating' | 'resolved' | 'ignored' | 'regressed'
+export type IssueStatus = 'new' | 'investigating' | 'resolved' | 'archived' | 'regressed'
+export type ReportType = 'csp' | 'error'
+export type Level = 'fatal' | 'error' | 'warning' | 'info' | 'debug'
+export type Priority = 'high' | 'medium' | 'low'
 export interface Issue {
-  id: number; project_id: number; directive: string; blocked_kind: string; blocked_host: string; document_host: string
+  id: number; project_id: number; report_type: ReportType; title: string; culprit: string; level: Level
+  platform: string; priority: Priority; assignee_id: number | null
+  directive: string; blocked_kind: string; blocked_host: string; document_host: string
   source_file: string; status: IssueStatus; first_seen: string; last_seen: string; report_count: number
-  resolved_at: string | null; regressed_at: string | null; reporters: number
+  resolved_at: string | null; resolved_next_release: boolean; resolved_in_release: string | null
+  regressed_at: string | null; archived_at: string | null; archived_until: string | null
+  archived_until_count: number | null; first_release: string; last_release: string
+  /** CSP: distinct visitors (daily hash); errors: distinct users (hashed user.id). */
+  reporters: number
 }
+/** Live stream payload for `issue.new` / `issue.regressed`. */
+export interface LiveIssue { id: number; project_id: number; report_type: ReportType; title: string; culprit: string; level: Level }
+export interface Assignee { id: number; username: string }
 
 export interface SavedView {
   id: number; owner_id: number; owner: string; project_id: number | null; name: string

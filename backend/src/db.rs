@@ -48,19 +48,19 @@ pub fn writer_pool(writers: u32) -> PgPool {
         .connect_lazy_with(PgConnectOptions::new())
 }
 
-/// Key for the reporter HMAC, created once and shared by all instances.
-pub async fn reporter_secret(pool: &PgPool) -> Result<Vec<u8>, sqlx::Error> {
+/// HMAC key in `settings`, created once and shared by all instances: `reporter_secret` for
+/// CSP visitors, `user_secret` for Sentry `user.id` (ADR 0015).
+pub async fn secret(pool: &PgPool, name: &str) -> Result<Vec<u8>, sqlx::Error> {
     let fresh = serde_json::Value::String(crate::ingest::random_token(64));
-    sqlx::query(
-        "INSERT INTO settings (key, value) VALUES ('reporter_secret', $1) ON CONFLICT (key) DO NOTHING",
-    )
-    .bind(fresh)
-    .execute(pool)
-    .await?;
-    let v: serde_json::Value =
-        sqlx::query_scalar("SELECT value FROM settings WHERE key = 'reporter_secret'")
-            .fetch_one(pool)
-            .await?;
+    sqlx::query("INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO NOTHING")
+        .bind(name)
+        .bind(fresh)
+        .execute(pool)
+        .await?;
+    let v: serde_json::Value = sqlx::query_scalar("SELECT value FROM settings WHERE key = $1")
+        .bind(name)
+        .fetch_one(pool)
+        .await?;
     Ok(v.as_str().unwrap_or_default().as_bytes().to_vec())
 }
 

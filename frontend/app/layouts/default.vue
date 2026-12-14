@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { CommandPaletteGroup, NavigationMenuItem } from '@nuxt/ui'
-import type { Issue } from '~/utils/types'
+import type { Issue, LiveIssue } from '~/utils/types'
 
 const me = useMe()
 const can = useCan()
@@ -31,10 +31,10 @@ const clock = setInterval(() => live.value && state.value.range !== 'custom' && 
 onBeforeUnmount(() => clearInterval(clock))
 
 const issueToast = (title: string, color: 'info' | 'error') => (i: unknown) => {
-  const issue = i as Issue
+  const issue = i as LiveIssue
   toast.add({
     title,
-    description: `${issue.directive} → ${issue.blocked_host || issue.blocked_kind}`,
+    description: issue.culprit ? `${issue.title} · ${issue.culprit}` : issue.title,
     color,
     icon: color === 'error' ? 'i-lucide-rotate-ccw' : 'i-lucide-sparkles',
     actions: [{ label: t('common.open'), to: link(`/issues/${issue.id}`) }],
@@ -86,8 +86,8 @@ const groups = computed<CommandPaletteGroup[]>(() => [
     id: 'issues',
     label: t('nav.openIssues'),
     items: recentIssues.value.map((i) => ({
-      label: `${i.directive} → ${i.blocked_host || KIND_LABEL[i.blocked_kind] || i.blocked_kind}`,
-      suffix: i.document_host, icon: 'i-lucide-shield-alert', to: link(`/issues/${i.id}`),
+      label: i.title, suffix: i.culprit,
+      icon: i.report_type === 'error' ? 'i-lucide-bug' : 'i-lucide-shield-alert', to: link(`/issues/${i.id}`),
     })),
   },
 ])

@@ -219,19 +219,21 @@ fn log_skip<T>(rule: i64, r: ApiResult<T>) -> Option<T> {
     .ok()
 }
 
-/// Rule filters on issue events use the issue columns, which share the report column names.
+/// Rule filters on issue events use the issue columns, which share the report column names,
+/// plus the issue-only fields (`report_type`, `level`).
 fn issue_query(
     project: i64,
     ids: &BTreeSet<i64>,
     filter: &Filter,
 ) -> ApiResult<QueryBuilder<Postgres>> {
     let mut q = QueryBuilder::new(
-        "SELECT id AS issue_id, directive, blocked_kind, blocked_host, document_host FROM issues WHERE project_id = ",
+        "SELECT id AS issue_id, directive, blocked_kind, blocked_host, document_host, report_type,
+         title, culprit, level FROM issues WHERE project_id = ",
     );
     q.push_bind(project).push(" AND id IN ");
     push_in(&mut q, ids.iter().copied());
     q.push(" AND ");
-    filter.push(&mut q)?;
+    filter.push_issue(&mut q)?;
     q.push(" ORDER BY id");
     Ok(q)
 }
