@@ -26,6 +26,10 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 use tracing_subscriber::EnvFilter;
 
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 #[derive(Clone)]
 pub struct AppState {
     pub db: PgPool,

@@ -217,11 +217,34 @@ mkdir -p deploy/certs   # fullchain.pem + privkey.pem, e.g. from certbot
 docker compose -f compose.yaml -f deploy/compose.prod.yaml up -d --build
 ```
 
-Envoy terminates TLS (TLS 1.2+, HTTP/2), redirects port 80 to HTTPS and sets HSTS. Renewed certificates are picked up without a restart. All containers run as non-root with a read-only file system. The release workflow (`.github/workflows/release.yml`) builds images for amd64 and arm64 on every `v*` tag and pushes them to GHCR.
+Envoy terminates TLS (TLS 1.2+, HTTP/2), redirects port 80 to HTTPS and sets HSTS. Renewed certificates are picked up without a restart. All containers run as non-root with a read-only file system.
 
 Monitoring: `GET /metrics` (Prometheus format) on the backend, port 8080. It is only reachable inside the container network; Envoy does not forward it. Key metrics: `cspscout_queue_depth`, `cspscout_reports_dropped_total`, `cspscout_write_errors_total`.
 
 Throughput: reports are written by `INGEST_WRITERS` parallel writers (default 4, one database connection each). Each writer owns a share of the issues, so they never wait on each other's rows. Raise it if `cspscout_queue_depth` stays high while the database still has CPU to spare. Dashboard queries run in their own pool with a 30 s `statement_timeout` (answered with 503), so they can never stall intake. Visitor and issue counts are HyperLogLog estimates in Valkey (about 1 % error); filtered views count them on the raw reports.
+
+### Run a release
+
+Every release publishes images for amd64 and arm64 on GHCR, tagged `X.Y.Z`, `X.Y` and `latest`. Pin `X.Y.Z` or the digest:
+
+```sh
+export IMAGE_PREFIX=ghcr.io/saldio-systems/csp-scout IMAGE_TAG=0.1.0
+docker compose -f compose.yaml -f deploy/compose.prod.yaml pull
+docker compose -f compose.yaml -f deploy/compose.prod.yaml up -d --no-build
+```
+
+The [GitHub Release](https://github.com/Saldio-Systems/csp-scout/releases) also has static Linux binaries (`cspscout-vX.Y.Z-{x86_64,aarch64}-unknown-linux-musl.tar.gz`, no dependencies) and the built UI (`cspscout-frontend-vX.Y.Z.tar.gz`, with its nginx config). Each file has an SPDX SBOM next to it. To verify a download and an image:
+
+```sh
+sha256sum -c SHA256SUMS --ignore-missing
+gh attestation verify cspscout-v0.1.0-x86_64-unknown-linux-musl.tar.gz -R Saldio-Systems/csp-scout
+gh attestation verify oci://ghcr.io/saldio-systems/csp-scout-backend:0.1.0 -R Saldio-Systems/csp-scout
+docker buildx imagetools inspect ghcr.io/saldio-systems/csp-scout-backend:0.1.0 --format '{{ json .SBOM }}'
+```
+
+The container images are the recommended way to run in production.
+
+How releases are made, and how to cut one: [docs/releasing.md](docs/releasing.md).
 
 ### Retention
 
