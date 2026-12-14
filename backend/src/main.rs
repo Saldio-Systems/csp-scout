@@ -1,6 +1,7 @@
 mod alerts;
 mod api;
 mod auth;
+mod blob;
 mod db;
 mod enrich;
 mod ingest;
@@ -33,6 +34,8 @@ pub struct AppState {
     pub sentry: Arc<sentry::Stats>,
     /// Queue of the Sentry error pipeline (#18).
     pub errors: sentry::pipeline::Queue,
+    /// Large binaries: source maps (ADR 0012).
+    pub blobs: blob::Blobs,
     pub live: stream::Live,
     pub alerts: Arc<alerts::Config>,
     /// `__Host-` cookie with Secure (default). Set COOKIE_SECURE=false only for plain-http test setups.
@@ -91,15 +94,17 @@ async fn main() {
             ))
         })
         .collect();
+    let blobs = blob::from_env();
     let (errors, error_task) = sentry::pipeline::spawn(
         db.clone(),
         valkey.clone(),
+        blobs.clone(),
         sentry::pipeline::Config {
             strip_query: ingest.cfg.strip_query,
             user_secret,
         },
     );
-    jobs::spawn(db.clone(), ingest.clone());
+    jobs::spawn(db.clone(), blobs.clone(), ingest.clone());
     let alerts = Arc::new(alerts::Config::from_env());
     alerts::dispatch::spawn(db.clone(), alerts.clone());
     let live = stream::spawn_fanout(valkey_url);
@@ -114,6 +119,7 @@ async fn main() {
         ingest,
         sentry: Arc::default(),
         errors,
+        blobs,
         live,
         alerts,
         cookie_secure,
@@ -151,6 +157,8 @@ fn app(state: AppState) -> Router {
         )
         // Sentry SDKs (ADR 0011): own CORS, decompression and body limit, no API headers.
         .merge(sentry::routes())
+        // sentry-cli source-map uploads (ADR 0014): Bearer token, own body limit.
+        .merge(sentry::upload::routes())
         // Not routed by Envoy: only reachable inside the container network (Prometheus).
         .route("/metrics", get(metrics))
         .layer(middleware::from_fn(request_log))
@@ -384,9 +392,11 @@ mod tests {
         let (ingest, mut rx) = ingest::Ingest::new(b"test-secret".to_vec(), cfg);
         let rx = rx.pop().unwrap();
         let (live, _) = tokio::sync::broadcast::channel(16);
+        let blobs: blob::Blobs = Arc::new(object_store::memory::InMemory::new());
         let (errors, _) = sentry::pipeline::spawn(
             db.clone(),
             valkey.clone(),
+            blobs.clone(),
             sentry::pipeline::Config {
                 strip_query: true,
                 user_secret: b"test-user-secret".to_vec(),
@@ -399,6 +409,7 @@ mod tests {
                 ingest,
                 sentry: Arc::default(),
                 errors,
+                blobs,
                 live,
                 alerts: Arc::new(alerts::Config::new(
                     Some([9; 32]),
@@ -865,6 +876,257 @@ mod tests {
         let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
         e.write_all(data).unwrap();
         e.finish().unwrap()
+    }
+
+    /// Source maps (#18): a token uploads a bundle the way sentry-cli does (options → chunks →
+    /// assemble), the captured `scripts/sentry-demo` event comes back with original frames.
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL/pgrust and Valkey"]
+    async fn source_map_upload_end_to_end() {
+        let (db, valkey) = deps().await;
+        let (project, key) = new_project(&db).await;
+        let (other, _) = new_project(&db).await;
+        let slug: String = sqlx::query_scalar("SELECT slug FROM projects WHERE id = $1")
+            .bind(project)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        let other_slug: String = sqlx::query_scalar("SELECT slug FROM projects WHERE id = $1")
+            .bind(other)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        let addr = spawn(state(db.clone(), valkey).0).await;
+        let (viewer, vpw) = new_user(&db, "viewer", false).await;
+        let viewer_c = login(addr, &viewer, &vpw).await.cookie();
+        let (analyst, apw) = new_user(&db, "analyst", false).await;
+        let analyst_c = login(addr, &analyst, &apw).await.cookie();
+
+        // --- token management: analysts and admins; the token is shown once
+        let new = json!({ "name": "ci", "projects": [project] });
+        let r = api(addr, "POST", "/api/tokens", &viewer_c, new.clone()).await;
+        assert_eq!(r.status, 403);
+        let r = api(
+            addr,
+            "POST",
+            "/api/tokens",
+            &analyst_c,
+            json!({ "name": "x", "projects": [] }),
+        )
+        .await;
+        assert_eq!(r.status, 400);
+        let r = api(addr, "POST", "/api/tokens", &analyst_c, new).await;
+        assert_eq!(r.status, 200, "{}", r.body);
+        let (token_id, token) = (
+            r.json()["id"].as_i64().unwrap(),
+            r.json()["token"].as_str().unwrap().to_owned(),
+        );
+        assert!(token.starts_with("sntryu_"));
+        let list = api(addr, "GET", "/api/tokens", &analyst_c, Value::Null).await;
+        assert!(
+            !list.body.contains(&token),
+            "the list never shows the token"
+        );
+        let row = list
+            .json()
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == token_id)
+            .cloned()
+            .unwrap();
+        assert_eq!(row["projects"], json!([project]));
+        assert_eq!(row["scopes"], json!(["uploads:write"]));
+        let bearer = format!("Bearer {token}");
+        let auth = [("Authorization", bearer.as_str())];
+
+        // --- a token is no session, a session is no token
+        assert_eq!(
+            send(addr, "GET", "/api/auth/me", &auth, b"").await.status,
+            401
+        );
+        assert_eq!(
+            send(addr, "GET", "/api/tokens", &auth, b"").await.status,
+            401
+        );
+        let options = "/api/0/organizations/acme/chunk-upload/";
+        let r = send(addr, "GET", options, &[("Cookie", analyst_c.as_str())], b"").await;
+        assert_eq!(r.status, 401);
+        let r = send(
+            addr,
+            "GET",
+            options,
+            &[("Authorization", "Bearer sntryu_0000")],
+            b"",
+        )
+        .await;
+        assert_eq!(r.status, 401);
+
+        let r = send(addr, "GET", options, &auth, b"").await;
+        assert_eq!(r.status, 200, "{}", r.body);
+        let opts = r.json();
+        assert_eq!(opts["hashAlgorithm"], "sha1");
+        let upload = opts["url"].as_str().unwrap().to_owned();
+        assert!(
+            upload.starts_with("/api/0/"),
+            "relative: sentry-cli resolves it against its URL"
+        );
+
+        // --- the bundle of the demo's app chunk, in two chunks
+        let debug_id = "69559198-bd64-4803-82fb-c3e3a3767e03";
+        let headers = json!({ "debug-id": debug_id });
+        let zip = sentry::upload::tests::bundle(&[
+            (
+                "_/_/index.js",
+                json!({ "type": "minified_source", "headers": headers }),
+                include_bytes!("../tests/fixtures/sentry-demo/index-762NNmpL.js"),
+            ),
+            (
+                "_/_/index.js.map",
+                json!({ "type": "source_map", "headers": headers }),
+                include_bytes!("../tests/fixtures/sentry-demo/index-762NNmpL.js.map"),
+            ),
+        ]);
+        let sha1 = |b: &[u8]| {
+            use sha1::Digest;
+            ingest::hex(&sha1::Sha1::digest(b))
+        };
+        let (a, b) = zip.split_at(zip.len() / 2);
+        let chunks = [sha1(a), sha1(b)];
+        let assemble = "/api/0/organizations/acme/artifactbundle/assemble/";
+        let req = |projects: &[&str]| {
+            json!({ "checksum": sha1(&zip), "chunks": chunks, "projects": projects }).to_string()
+        };
+        let r = send(addr, "POST", assemble, &auth, req(&[&slug]).as_bytes()).await;
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert_eq!(r.json()["state"], "not_found");
+        assert_eq!(r.json()["missingChunks"], json!(chunks));
+        let r = send(
+            addr,
+            "POST",
+            assemble,
+            &auth,
+            req(&[&other_slug]).as_bytes(),
+        )
+        .await;
+        assert_eq!(r.status, 403, "no access to another project");
+
+        let multipart = |parts: &[(&str, &str, &[u8])]| {
+            let mut body = Vec::new();
+            for (field, name, data) in parts {
+                body.extend_from_slice(format!("--B\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"{name}\"\r\nContent-Type: application/octet-stream\r\n\r\n").as_bytes());
+                body.extend_from_slice(data);
+                body.extend_from_slice(b"\r\n");
+            }
+            body.extend_from_slice(b"--B--\r\n");
+            body
+        };
+        let form = [auth[0], ("Content-Type", "multipart/form-data; boundary=B")];
+        let r = send(
+            addr,
+            "POST",
+            &upload,
+            &form,
+            &multipart(&[("file", &chunks[1], a)]),
+        )
+        .await;
+        assert_eq!(r.status, 400, "a chunk must match its name");
+        let gz = gzip(b);
+        let body = multipart(&[("file", &chunks[0], a), ("file_gzip", &chunks[1], &gz)]);
+        let r = send(addr, "POST", &upload, &form, &body).await;
+        assert_eq!(r.status, 200, "{}", r.body);
+        for _ in 0..2 {
+            // The CLI polls once more after `ok`: still `ok`, though the chunks are gone.
+            let r = send(
+                addr,
+                "POST",
+                assemble,
+                &auth,
+                req(&[&project.to_string()]).as_bytes(),
+            )
+            .await;
+            assert_eq!(
+                (r.status, r.json()["state"].as_str()),
+                (200, Some("ok")),
+                "{}",
+                r.body
+            );
+        }
+        let stored: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM artifacts WHERE project_id = $1 AND debug_id = $2",
+        )
+        .bind(project)
+        .bind(debug_id)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(stored, 2);
+
+        // --- the captured browser event: frames of the app chunk are symbolicated
+        let path = format!("/api/{project}/envelope/?sentry_key={key}");
+        let event: &[u8] = include_bytes!("../tests/fixtures/sentry-demo/event.envelope");
+        let r = send(
+            addr,
+            "POST",
+            &path,
+            &[("Content-Type", "text/plain;charset=UTF-8")],
+            event,
+        )
+        .await;
+        assert_eq!(r.status, 200, "{}", r.body);
+        let n = wait_for(
+            &db,
+            "SELECT count(*) FROM events WHERE project_id = $1",
+            project,
+            1,
+        )
+        .await;
+        assert_eq!(n, 1);
+        let (culprit, frame): (String, Value) = sqlx::query_as(
+            "SELECT i.culprit, e.data->'exception'->'values'->0->'stacktrace'->'frames'->3
+             FROM events e JOIN issues i ON i.id = e.issue_id WHERE e.project_id = $1",
+        )
+        .bind(project)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(culprit, "src/cart.js in totalPrice");
+        assert_eq!(frame["lineno"], 7);
+        assert!(
+            frame["context_line"]
+                .as_str()
+                .unwrap()
+                .contains("throw new TypeError")
+        );
+
+        // --- revoked: nothing more
+        let r = api(
+            addr,
+            "DELETE",
+            &format!("/api/tokens/{token_id}"),
+            &viewer_c,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(r.status, 403);
+        let r = api(
+            addr,
+            "DELETE",
+            &format!("/api/tokens/{token_id}"),
+            &analyst_c,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(r.status, 204);
+        assert_eq!(send(addr, "GET", options, &auth, b"").await.status, 401);
+        let actions: Vec<String> = sqlx::query_scalar(
+            "SELECT action FROM audit_log WHERE target = $1 AND action LIKE 'token.%' ORDER BY id",
+        )
+        .bind(token_id.to_string())
+        .fetch_all(&db)
+        .await
+        .unwrap();
+        assert_eq!(actions, ["token.create", "token.revoke"]);
     }
 
     /// Sentry SDK endpoints (#17): real browser SDK envelopes, compression, auth, rate limits,
@@ -1507,6 +1769,7 @@ mod tests {
             valkey,
             st.ingest.clone(),
         ));
+        let blobs = st.blobs.clone();
         let addr = spawn(st).await;
         for body in [
             &include_bytes!("../tests/fixtures/chrome-legacy-host.json")[..],
@@ -1897,7 +2160,7 @@ mod tests {
                 .iter()
                 .any(|a| a["action"] == "settings.update")
         );
-        jobs::retention(&db).await.unwrap();
+        jobs::retention(&db, &blobs).await.unwrap();
 
         // --- logout ends the session; brute force locks the account
         let out = api(addr, "POST", "/api/auth/logout", &viewer_c, Value::Null).await;
@@ -2420,5 +2683,19 @@ mod tests {
         .execute(&pool)
         .await;
         assert!(bad.is_err());
+        let (project, _) = new_project(&pool).await;
+        let artifact = "INSERT INTO artifacts (project_id, debug_id, kind, blob_key, size) VALUES ($1, 'd', $2, 'k', 1)";
+        let bad = sqlx::query(artifact)
+            .bind(project)
+            .bind("binary")
+            .execute(&pool)
+            .await;
+        assert!(bad.is_err(), "unknown artifact kind");
+        let ok = sqlx::query(artifact)
+            .bind(project)
+            .bind("source_map")
+            .execute(&pool)
+            .await;
+        assert!(ok.is_ok(), "{ok:?}");
     }
 }

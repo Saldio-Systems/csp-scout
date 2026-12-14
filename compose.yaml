@@ -59,6 +59,15 @@ services:
       ALERT_MAX_PER_HOUR: ${ALERT_MAX_PER_HOUR:-}
       # Session cookie only over HTTPS (localhost counts as secure). false only for plain HTTP on other hosts.
       COOKIE_SECURE: ${COOKIE_SECURE:-true}
+      # Uploaded source maps (ADR 0012): this volume, or an S3 bucket when S3_BUCKET is set.
+      BLOB_DIR: /data/blobs
+      S3_BUCKET: ${S3_BUCKET:-}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-}
+      AWS_ENDPOINT: ${AWS_ENDPOINT:-}
+    volumes:
+      - blob-data:/data/blobs
     read_only: true
     security_opt: ["no-new-privileges:true"]
 
@@ -86,3 +95,4 @@ volumes:
     # Separate volume per engine: PostgreSQL and pgrust data directories are not interchangeable.
     name: ${DB_VOLUME:-cspscout-db-postgres}
   valkey-data:
+  blob-data:

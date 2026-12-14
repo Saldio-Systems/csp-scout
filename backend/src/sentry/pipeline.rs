@@ -1,8 +1,11 @@
-//! Error events (ADR 0011): handler → bounded queue → processing (normalise, group) on the
-//! blocking pool → one transaction per batch (issues, releases, events, alert outbox).
+//! Error events (ADR 0011): handler → bounded queue → processing (parse, symbolicate,
+//! normalise, group) on the blocking pool → one transaction per batch (issues, releases,
+//! events, alert outbox).
 
 use super::event::{self, ErrorEvent};
 use super::grouping;
+use super::symbolicate::{self, Symbolicator};
+use crate::blob::Blobs;
 use crate::ingest::QueueFull;
 use crate::ingest::writer::{
     self, NewIssue, RETURNING, Summary, Upserted, aliases, mark_regressed, regresses,
@@ -12,13 +15,13 @@ use chrono::{DateTime, Utc};
 use redis::aio::ConnectionManager;
 use serde_json::Value;
 use sqlx::{PgPool, Postgres, QueryBuilder, Transaction};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use tokio::sync::mpsc;
 
 /// Events waiting for processing. Each holds up to EVENT_LIMIT bytes, so the queue stays small.
-// shortcut: one processing task; a pool of them when symbolication (#18 PR B) makes CPU the limit.
+// shortcut: one processing task; a pool of them when symbolication makes CPU the limit.
 pub const QUEUE: usize = 256;
 /// Relay's limit for one event item.
 pub const EVENT_LIMIT: usize = 1024 * 1024;
@@ -80,11 +83,13 @@ pub struct Config {
 pub fn spawn(
     db: PgPool,
     valkey: ConnectionManager,
+    blobs: Blobs,
     cfg: Config,
 ) -> (Queue, tokio::task::JoinHandle<()>) {
     let (tx, rx) = mpsc::channel(QUEUE);
     let stats = Arc::new(Stats::default());
-    let task = tokio::spawn(run(rx, db, valkey, Arc::new(cfg), stats.clone()));
+    let sym = Symbolicator::new(db.clone(), blobs);
+    let task = tokio::spawn(run(rx, db, valkey, sym, Arc::new(cfg), stats.clone()));
     (Queue { tx, stats }, task)
 }
 
@@ -92,6 +97,7 @@ async fn run(
     mut rx: mpsc::Receiver<Raw>,
     db: PgPool,
     valkey: ConnectionManager,
+    sym: Symbolicator,
     cfg: Arc<Config>,
     stats: Arc<Stats>,
 ) {
@@ -101,8 +107,12 @@ async fn run(
         if !buf.is_empty() {
             let raws = std::mem::take(&mut buf);
             let n = raws.len();
+            let (parsed, wanted) = tokio::task::spawn_blocking(move || parse(raws))
+                .await
+                .unwrap_or_default();
+            let maps = sym.load(wanted).await;
             let cfg = cfg.clone();
-            let events = tokio::task::spawn_blocking(move || process(&raws, &cfg))
+            let events = tokio::task::spawn_blocking(move || process(parsed, &maps, &cfg))
                 .await
                 .unwrap_or_default();
             stats.dropped.fetch_add((n - events.len()) as u64, Relaxed);
@@ -114,19 +124,39 @@ async fn run(
     }
 }
 
-fn process(raws: &[Raw], cfg: &Config) -> Vec<ErrorEvent> {
-    raws.iter()
-        .filter_map(|r| {
+/// JSON objects only; the rest is dropped. Also returns the source maps the frames need.
+fn parse(raws: Vec<Raw>) -> (Vec<(Raw, Value)>, HashSet<symbolicate::Key>) {
+    let mut wanted = HashSet::new();
+    let parsed = raws
+        .into_iter()
+        .filter_map(|mut r| {
             let Ok(v @ Value::Object(_)) = serde_json::from_slice::<Value>(&r.payload) else {
                 return None;
             };
+            r.payload = vec![];
+            symbolicate::wanted(r.project_id, &v, &mut wanted);
+            Some((r, v))
+        })
+        .collect();
+    (parsed, wanted)
+}
+
+fn process(
+    parsed: Vec<(Raw, Value)>,
+    maps: &HashMap<symbolicate::Key, Arc<symbolicate::Map>>,
+    cfg: &Config,
+) -> Vec<ErrorEvent> {
+    parsed
+        .into_iter()
+        .map(|(r, mut v)| {
+            symbolicate::apply(r.project_id, &mut v, maps);
             let ctx = event::Ctx {
                 identified: r.identified,
                 strip_query: cfg.strip_query,
                 user_secret: &cfg.user_secret,
                 received_at: r.received_at,
             };
-            Some(event::normalize(r.project_id, &v, &ctx))
+            event::normalize(r.project_id, &v, &ctx)
         })
         .collect()
 }

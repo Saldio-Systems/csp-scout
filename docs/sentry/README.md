@@ -105,11 +105,13 @@ Sources: <https://docs.sentry.io/concepts/data-management/event-grouping/>, Sent
 
 - **Debug IDs**: each bundle ends with `//# debugId=<uuid>` and registers itself in `_sentryDebugIds`; the SDK sends `debug_meta.images` (JS SDK ≥ 7.47.0). The source map carries the same ID. Source: <https://develop.sentry.dev/sdk/platform-specifics/javascript-sdks/debug-ids/>
 - **sentry-cli flow** (Bearer token):
-  1. `GET /api/0/organizations/{org}/chunk-upload/` → `url`, `chunkSize`, `chunksPerRequest`, `maxRequestSize`, `hashAlgorithm: "sha1"`, `compression: ["gzip"]`, `accept: ["artifact_bundles", …]`.
+  1. `GET /api/0/organizations/{org}/chunk-upload/` → `url`, `chunkSize`, `chunksPerRequest`, `maxRequestSize`, `hashAlgorithm: "sha1"`, `compression: ["gzip"]`, `accept: ["artifact_bundles", …]`. Required by the CLI: `url`, `chunkSize` (not 0), `chunksPerRequest`, `maxRequestSize`, `hashAlgorithm`, `concurrency`. A relative `url` is resolved against the CLI's base URL.
   2. `POST {url}` multipart, parts `file` or `file_gzip`, file name = chunk SHA-1.
-  3. `POST /api/0/organizations/{org}/artifactbundle/assemble/` with `{checksum, chunks, projects}` → `{state: created|assembling|ok|error|not_found, missingChunks}`; the CLI polls until `ok`.
+  3. `POST /api/0/organizations/{org}/artifactbundle/assemble/` with `{checksum, chunks, projects}` → `{state: created|assembling|ok|error|not_found, missingChunks}`. The CLI calls it once, uploads the missing chunks, then polls until `ok` or `error` (at least one more call after the upload).
+- Tokens: `sntryu_` + 64 hex is a user token to sentry-cli; other formats are sent unchanged, without the org and URL an org token (`sntrys_…`) embeds.
+- sentry-cli 4 (`@sentry/cli` ≥ 4, a JavaScript rewrite) uses the same three endpoints and form fields; it also offers `zstd` when the server lists it. Verified against CSP Scout with `scripts/sentry-demo`.
 - The bundle is a zip with a manifest of `minified_source` and `source_map` entries, each with a `debug-id` header.
-- Symbolication: frame `abs_path` → image `debug_id` → source map → token at (line − 1, column − 1) → original file, line, column, context from `sourcesContent`, function name from scopes.
+- Symbolication: frame `abs_path` (browser SDKs send only `filename`, which then counts) = image `code_file` → image `debug_id` → source map → token at (line − 1, column − 1) → original file, line, column, context from `sourcesContent`, function name from scopes.
 
 Sources: sentry-cli [`src/api/mod.rs`](https://github.com/getsentry/sentry-cli/blob/master/src/api/mod.rs), [`chunking/upload/options.rs`](https://github.com/getsentry/sentry-cli/blob/master/src/api/data_types/chunking/upload/options.rs), <https://docs.sentry.io/platforms/javascript/sourcemaps/troubleshooting_js/>
 

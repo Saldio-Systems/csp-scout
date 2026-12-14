@@ -9,6 +9,8 @@ pub mod envelope;
 pub mod event;
 pub mod grouping;
 pub mod pipeline;
+pub mod symbolicate;
+pub mod upload;
 
 use crate::AppState;
 use crate::enrich::truncate;
