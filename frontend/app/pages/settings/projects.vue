@@ -39,6 +39,11 @@ async function create() {
   }
 }
 const saveHosts = (p: Project, hosts: string[]) => run(() => api(`/api/projects/${p.id}`, { method: 'PATCH', body: { allowed_hosts: hosts } }), t('projects.hostsSaved'))
+const savePrivacy = (p: Project, privacy_level: string) => run(() => api(`/api/projects/${p.id}`, { method: 'PATCH', body: { privacy_level } }), t('projects.privacySaved'))
+const privacyLevels = computed(() => [
+  { label: t('projects.privacyStrict'), value: 'strict' },
+  { label: t('projects.privacyIdentified'), value: 'identified' },
+])
 const archive = (p: Project, archived: boolean) => run(() => api(`/api/projects/${p.id}`, { method: 'PATCH', body: { archived } }), archived ? t('projects.archived') : t('projects.reactivated'))
 const addKey = (p: Project) => run(() => api(`/api/projects/${p.id}/keys`, { body: { label: `Key ${new Date().toLocaleDateString(intl)}` } }), t('projects.keyCreated'))
 async function revoke() {
@@ -50,6 +55,7 @@ const sorted = computed(() => [...projects.value].sort((a, b) => a.id - b.id))
 const projectKeys = (p: Project) => keys.value.filter((k) => k.project_id === p.id)
 const activeKey = (p: Project) => projectKeys(p).find((k) => !k.revoked_at)?.key
 const origin = location.origin
+const dsn = (p: Project, key: string) => `${location.protocol}//${key}@${location.host}/${p.id}`
 const slugFromName = () => { if (!form.slug) form.slug = form.name.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 63) }
 </script>
 
@@ -87,6 +93,13 @@ const slugFromName = () => { if (!form.slug) form.slug = form.name.toLowerCase()
         />
       </UFormField>
 
+      <UFormField :label="t('projects.privacyLevel')" :help="t('projects.privacyHelp')">
+        <USelect
+          :model-value="p.privacy_level" :items="privacyLevels" :disabled="!can('admin')" class="w-60"
+          @update:model-value="(v: string) => savePrivacy(p, v)"
+        />
+      </UFormField>
+
       <template v-if="can('admin')">
         <div>
           <div class="mb-2 flex items-center justify-between">
@@ -102,6 +115,12 @@ const slugFromName = () => { if (!form.slug) form.slug = form.name.toLowerCase()
             </li>
           </ul>
           <p class="mt-1 text-xs text-muted">{{ t('projects.rotateHint') }}</p>
+        </div>
+
+        <div v-if="activeKey(p)">
+          <p class="mb-1 text-sm font-medium">{{ t('projects.dsn') }}</p>
+          <CopyCode :code="dsn(p, activeKey(p)!)" :label="t('projects.dsn')" />
+          <p class="mt-1 text-xs text-muted">{{ t('projects.dsnHelp', { id: p.id }) }}</p>
         </div>
 
         <UCollapsible v-if="activeKey(p)">

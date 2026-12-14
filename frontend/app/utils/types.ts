@@ -8,7 +8,8 @@ export type Filter = Cond | { and: Filter[] } | { or: Filter[] } | { not: Filter
 export interface FieldDef { name: string; label: string; rollup: boolean; kind: 'text' | 'bool' | 'int'; pick: boolean }
 
 export interface Project {
-  id: number; slug: string; name: string; allowed_hosts: string[]; created_at: string; archived_at: string | null
+  id: number; slug: string; name: string; allowed_hosts: string[]; privacy_level: 'strict' | 'identified'
+  created_at: string; archived_at: string | null
 }
 export interface IngestKey {
   id: number; project_id: number; key: string; label: string | null; created_at: string; revoked_at: string | null
