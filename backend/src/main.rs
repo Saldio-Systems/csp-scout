@@ -1,3 +1,4 @@
+mod alerts;
 mod api;
 mod auth;
 mod db;
@@ -29,6 +30,7 @@ pub struct AppState {
     pub valkey: ConnectionManager,
     pub ingest: Arc<ingest::Ingest>,
     pub live: stream::Live,
+    pub alerts: Arc<alerts::Config>,
     /// `__Host-` cookie with Secure (default). Set COOKIE_SECURE=false only for plain-http test setups.
     pub cookie_secure: bool,
 }
@@ -83,6 +85,8 @@ async fn main() {
         })
         .collect();
     jobs::spawn(db.clone(), ingest.clone());
+    let alerts = Arc::new(alerts::Config::from_env());
+    alerts::dispatch::spawn(db.clone(), alerts.clone());
     let live = stream::spawn_fanout(valkey_url);
 
     let listener = tokio::net::TcpListener::bind(&addr)
@@ -94,6 +98,7 @@ async fn main() {
         valkey,
         ingest,
         live,
+        alerts,
         cookie_secure,
     };
     axum::serve(
@@ -330,6 +335,11 @@ mod tests {
                 valkey,
                 ingest,
                 live,
+                alerts: Arc::new(alerts::Config::new(
+                    Some([9; 32]),
+                    Some("https://scout.test".into()),
+                    30,
+                )),
                 // Production cookie settings: the tests send raw headers, so no cookie jar drops Secure.
                 cookie_secure: true,
             },
@@ -1234,6 +1244,469 @@ mod tests {
             .execute(&db)
             .await
             .unwrap();
+    }
+
+    /// An HTTP target that records every request and answers with the next status from
+    /// `statuses`, then 200.
+    async fn mock_target(
+        statuses: Vec<u16>,
+    ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+        let log = seen.clone();
+        let statuses = std::sync::Mutex::new(std::collections::VecDeque::from(statuses));
+        tokio::spawn(async move {
+            loop {
+                let (mut s, _) = listener.accept().await.unwrap();
+                let mut buf = vec![];
+                let mut chunk = [0u8; 4096];
+                loop {
+                    let n = s.read(&mut chunk).await.unwrap();
+                    buf.extend_from_slice(&chunk[..n]);
+                    let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
+                        if n == 0 {
+                            break;
+                        }
+                        continue;
+                    };
+                    let head = String::from_utf8_lossy(&buf[..end]).to_ascii_lowercase();
+                    let len: usize = head
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length:"))
+                        .and_then(|v| v.trim().parse().ok())
+                        .unwrap_or(0);
+                    if n == 0 || buf.len() >= end + 4 + len {
+                        break;
+                    }
+                }
+                log.lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&buf).into_owned());
+                let status = statuses.lock().unwrap().pop_front().unwrap_or(200);
+                let answer = format!(
+                    "HTTP/1.1 {status} X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                let _ = s.write_all(answer.as_bytes()).await;
+            }
+        });
+        (url, seen)
+    }
+
+    async fn scalar(db: &PgPool, sql: &'static str, id: i64) -> i64 {
+        sqlx::query_scalar(sql)
+            .bind(id)
+            .fetch_one(db)
+            .await
+            .unwrap()
+    }
+
+    /// Integrations and rules through the API, then ingest -> outbox -> dispatcher -> HTTP target.
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL/pgrust and Valkey"]
+    async fn alerts_end_to_end() {
+        let (db, valkey) = deps().await;
+        let _: () = redis::cmd("DEL")
+            .arg("login:fail:ip:127.0.0.1")
+            .arg("login:lock:ip:127.0.0.1")
+            .query_async(&mut valkey.clone())
+            .await
+            .unwrap();
+        let (project, key) = new_project(&db).await;
+        let (other, _) = new_project(&db).await;
+        let (st, rx) = state(db.clone(), valkey.clone());
+        let cfg = st.alerts.clone();
+        let writer = tokio::spawn(ingest::writer::run(
+            rx,
+            db.clone(),
+            valkey,
+            st.ingest.clone(),
+        ));
+        let addr = spawn(st).await;
+        let cookie = |r: Resp| r.cookie();
+        let (admin, pw) = new_user(&db, "admin", false).await;
+        let admin = cookie(login(addr, &admin, &pw).await);
+        let (analyst, pw) = new_user(&db, "analyst", false).await;
+        let analyst = cookie(login(addr, &analyst, &pw).await);
+        let (viewer, pw) = new_user(&db, "viewer", false).await;
+        let viewer = cookie(login(addr, &viewer, &pw).await);
+        let (ntfy_url, ntfy) = mock_target(vec![]).await;
+        let (hook_url, hook) = mock_target(vec![500, 400]).await;
+        let tag = ingest::random_token(8);
+
+        // --- integrations: admin only, secrets write-only
+        let ntfy_body = json!({ "name": format!("ntfy-{tag}"), "kind": "ntfy",
+            "config": { "server": ntfy_url, "topic": "csp", "auth": "token" },
+            "secrets": { "token": "tk_secret_123" } });
+        assert_eq!(
+            api(
+                addr,
+                "POST",
+                "/api/integrations",
+                &analyst,
+                ntfy_body.clone()
+            )
+            .await
+            .status,
+            403
+        );
+        let r = api(addr, "POST", "/api/integrations", &admin, ntfy_body).await;
+        assert_eq!(r.status, 200, "{}", r.body);
+        let ntfy_id = r.json()["id"].as_i64().unwrap();
+        let r = api(
+            addr,
+            "POST",
+            "/api/integrations",
+            &admin,
+            json!({ "name": format!("hook-{tag}"),
+            "kind": "webhook", "config": { "url": hook_url }, "project_ids": [other] }),
+        )
+        .await;
+        assert_eq!(r.status, 200, "{}", r.body);
+        let hook_id = r.json()["id"].as_i64().unwrap();
+        let signing = r.json()["signing_secret"].as_str().unwrap().to_owned();
+        assert!(signing.starts_with("whsec_"));
+        let list = api(addr, "GET", "/api/integrations", &admin, Value::Null).await;
+        assert!(
+            !list.body.contains("tk_secret_123") && !list.body.contains(&signing),
+            "{}",
+            list.body
+        );
+        let list = api(
+            addr,
+            "GET",
+            &format!("/api/integrations?project={project}"),
+            &viewer,
+            Value::Null,
+        )
+        .await;
+        let items = list.json();
+        let mine = items
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["id"] == ntfy_id)
+            .unwrap();
+        assert!(mine["config"].is_null(), "no config for viewers");
+        assert!(
+            !items.as_array().unwrap().iter().any(|i| i["id"] == hook_id),
+            "the webhook is only for the other project"
+        );
+        let stored: Vec<u8> = sqlx::query_scalar("SELECT secret FROM integrations WHERE id = $1")
+            .bind(ntfy_id)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert!(
+            !stored.windows(13).any(|w| w == b"tk_secret_123"),
+            "sealed at rest"
+        );
+
+        let r = api(
+            addr,
+            "POST",
+            &format!("/api/integrations/{ntfy_id}/test"),
+            &admin,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(r.json()["ok"], true, "{}", r.body);
+        {
+            let seen = ntfy.lock().unwrap();
+            assert_eq!(seen.len(), 1);
+            let req = seen[0].to_ascii_lowercase();
+            assert!(req.contains("authorization: bearer tk_secret_123"), "{req}");
+            assert!(req.contains("csp scout test notification"), "{req}");
+        }
+
+        // --- rules: analyst and up, checked against the project and the trigger
+        let rule = |trigger: &str, targets: Value| {
+            json!({ "project_id": project, "name": format!("r-{trigger}"), "trigger": trigger,
+                    "severity": "critical", "threshold": 1, "window_minutes": 5, "targets": targets })
+        };
+        assert_eq!(
+            api(
+                addr,
+                "POST",
+                "/api/alerts",
+                &viewer,
+                rule("issue.new", json!([ntfy_id]))
+            )
+            .await
+            .status,
+            403
+        );
+        let r = api(
+            addr,
+            "POST",
+            "/api/alerts",
+            &analyst,
+            rule("issue.new", json!([ntfy_id, hook_id])),
+        )
+        .await;
+        assert_eq!(
+            r.status, 400,
+            "webhook not allowed for this project: {}",
+            r.body
+        );
+        let mut bad = rule("issue.new", json!([ntfy_id]));
+        bad["filter"] = json!({ "and": [{ "field": "document_path", "op": "eq", "value": "/" }] });
+        assert_eq!(
+            api(addr, "POST", "/api/alerts", &analyst, bad).await.status,
+            400
+        );
+        let r = api(
+            addr,
+            "POST",
+            "/api/alerts",
+            &analyst,
+            rule("issue.new", json!([ntfy_id])),
+        )
+        .await;
+        assert_eq!(r.status, 200, "{}", r.body);
+        let issue_rule = r.json()["id"].as_i64().unwrap();
+        let r = api(
+            addr,
+            "POST",
+            "/api/alerts",
+            &analyst,
+            rule("threshold", json!([ntfy_id])),
+        )
+        .await;
+        assert_eq!(r.status, 200, "{}", r.body);
+        let threshold_rule = r.json()["id"].as_i64().unwrap();
+        let rules = api(
+            addr,
+            "GET",
+            &format!("/api/alerts?project={project}"),
+            &viewer,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(rules.json().as_array().unwrap().len(), 2, "{}", rules.body);
+        assert_eq!(rules.json()[0]["targets"], json!([ntfy_id]));
+
+        // --- ingest: one new issue (and host) in the outbox, then one message per rule
+        let path = format!("/r/{key}");
+        let host_fixture = include_bytes!("../tests/fixtures/chrome-legacy-host.json");
+        for _ in 0..2 {
+            assert_eq!(
+                send(addr, "POST", &path, &[], host_fixture).await.status,
+                204
+            );
+        }
+        assert_eq!(
+            wait_for(
+                &db,
+                "SELECT count(*) FROM reports WHERE project_id = $1",
+                project,
+                2
+            )
+            .await,
+            2
+        );
+        let events =
+            "SELECT count(*) FROM alert_events WHERE project_id = $1 AND kind = 'issue.new'";
+        assert_eq!(scalar(&db, events, project).await, 1);
+        let hosts = "SELECT count(*) FROM alert_events WHERE project_id = $1 AND kind = 'host.new'";
+        assert_eq!(scalar(&db, hosts, project).await, 1);
+
+        alerts::dispatch::run_once(&db, &cfg, chrono::Utc::now())
+            .await
+            .unwrap();
+        assert_eq!(
+            scalar(
+                &db,
+                "SELECT count(*) FROM alert_events WHERE project_id = $1",
+                project
+            )
+            .await,
+            0
+        );
+        let sent = "SELECT count(*) FROM alert_deliveries WHERE rule_id = $1 AND status = 'sent'";
+        assert_eq!(scalar(&db, sent, issue_rule).await, 1);
+        assert_eq!(scalar(&db, sent, threshold_rule).await, 1);
+        {
+            let seen = ntfy.lock().unwrap();
+            assert_eq!(seen.len(), 3, "test + new issue + threshold firing");
+            let issue = seen
+                .iter()
+                .find(|r| r.contains("New issue"))
+                .expect("issue message");
+            assert!(
+                issue.contains("evil.example.net") && issue.contains(r#""priority":5"#),
+                "{issue}"
+            );
+            assert!(issue.contains("https://scout.test/issues/"), "{issue}");
+            for leak in ["checkout", "s3cret", "skimmer.js", "coupon"] {
+                assert!(!issue.contains(leak), "{leak} leaked: {issue}");
+            }
+            assert!(seen.iter().any(|r| r.contains("Firing: r-threshold")));
+        }
+
+        // Still above the threshold: silent. Ten minutes later the window is empty: resolved.
+        alerts::dispatch::run_once(&db, &cfg, chrono::Utc::now())
+            .await
+            .unwrap();
+        assert_eq!(ntfy.lock().unwrap().len(), 3);
+        let later = chrono::Utc::now() + chrono::TimeDelta::minutes(10);
+        alerts::dispatch::run_once(&db, &cfg, later).await.unwrap();
+        assert_eq!(ntfy.lock().unwrap().len(), 4);
+        assert!(ntfy.lock().unwrap()[3].contains("Resolved: r-threshold"));
+        let r = api(
+            addr,
+            "DELETE",
+            &format!("/api/alerts/{threshold_rule}"),
+            &analyst,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(r.status, 204);
+
+        // Two dispatchers at once (two instances): still one message.
+        let fixture = include_bytes!("../tests/fixtures/firefox-legacy.json");
+        assert_eq!(send(addr, "POST", &path, &[], fixture).await.status, 204);
+        assert_eq!(wait_for(&db, events, project, 1).await, 1);
+        let (a, b) = tokio::join!(
+            alerts::dispatch::run_once(&db, &cfg, chrono::Utc::now()),
+            alerts::dispatch::run_once(&db, &cfg, chrono::Utc::now())
+        );
+        a.unwrap();
+        b.unwrap();
+        // The tick that lost the lock may leave the delivery for the next one.
+        alerts::dispatch::run_once(&db, &cfg, chrono::Utc::now())
+            .await
+            .unwrap();
+        assert_eq!(ntfy.lock().unwrap().len(), 5);
+
+        // --- the webhook: signed, retried on 500, failed on 400
+        let r = api(
+            addr,
+            "PATCH",
+            &format!("/api/integrations/{hook_id}"),
+            &admin,
+            json!({ "project_ids": [] }),
+        )
+        .await;
+        assert_eq!(r.status, 200, "{}", r.body);
+        let r = api(
+            addr,
+            "PATCH",
+            &format!("/api/alerts/{issue_rule}"),
+            &analyst,
+            json!({ "targets": [ntfy_id, hook_id] }),
+        )
+        .await;
+        assert_eq!(r.status, 204, "{}", r.body);
+        let fixture = include_bytes!("../tests/fixtures/safari-legacy.json");
+        assert_eq!(send(addr, "POST", &path, &[], fixture).await.status, 204);
+        assert_eq!(wait_for(&db, events, project, 1).await, 1);
+        alerts::dispatch::run_once(&db, &cfg, chrono::Utc::now())
+            .await
+            .unwrap();
+        let delivery: (i64, String, i32) = sqlx::query_as(
+            "SELECT id, status, attempts FROM alert_deliveries WHERE integration_id = $1",
+        )
+        .bind(hook_id)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(
+            (delivery.1.as_str(), delivery.2),
+            ("pending", 1),
+            "500: retry later"
+        );
+        {
+            let seen = hook.lock().unwrap();
+            let req = &seen[0];
+            let (head, body) = req.split_once("\r\n\r\n").unwrap();
+            let header = |name: &str| {
+                head.lines()
+                    .find_map(|l| {
+                        l.split_once(':')
+                            .filter(|(k, _)| k.eq_ignore_ascii_case(name))
+                    })
+                    .map(|(_, v)| v.trim().to_owned())
+                    .unwrap()
+            };
+            let id = header("webhook-id");
+            assert_eq!(id, format!("msg_{}", delivery.0));
+            let ts: i64 = header("webhook-timestamp").parse().unwrap();
+            assert_eq!(
+                header("webhook-signature"),
+                alerts::send::sign(&signing, &id, ts, body).unwrap()
+            );
+            let payload: Value = serde_json::from_str(body).unwrap();
+            assert_eq!(payload["version"], 1);
+            assert_eq!(payload["trigger"], "issue.new");
+        }
+        sqlx::query("UPDATE alert_deliveries SET next_attempt_at = now() WHERE id = $1")
+            .bind(delivery.0)
+            .execute(&db)
+            .await
+            .unwrap();
+        alerts::dispatch::run_once(&db, &cfg, chrono::Utc::now())
+            .await
+            .unwrap();
+        let status: String =
+            sqlx::query_scalar("SELECT status FROM alert_deliveries WHERE id = $1")
+                .bind(delivery.0)
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(status, "failed", "400: no retry");
+        let r = api(
+            addr,
+            "GET",
+            &format!("/api/alerts/{issue_rule}/deliveries"),
+            &viewer,
+            Value::Null,
+        )
+        .await;
+        assert!(
+            r.json()
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|d| d["error"].is_null()),
+            "{}",
+            r.body
+        );
+        let r = api(addr, "GET", "/api/integrations", &admin, Value::Null).await;
+        let h = r
+            .json()
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["id"] == hook_id)
+            .cloned()
+            .unwrap();
+        assert!(
+            h["last_error"].as_str().unwrap().contains("HTTP 400"),
+            "{h}"
+        );
+
+        let audit: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM audit_log WHERE details::text LIKE '%tk_secret_123%' OR details::text LIKE '%whsec_%'",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(audit, 0, "no secret in the audit log");
+        for p in [project, other] {
+            sqlx::query("DELETE FROM projects WHERE id = $1")
+                .bind(p)
+                .execute(&db)
+                .await
+                .unwrap();
+        }
+        sqlx::query("DELETE FROM integrations WHERE id IN ($1, $2)")
+            .bind(ntfy_id)
+            .bind(hook_id)
+            .execute(&db)
+            .await
+            .unwrap();
+        writer.abort();
     }
 
     #[tokio::test]

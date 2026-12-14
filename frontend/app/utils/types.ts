@@ -55,3 +55,27 @@ export interface User {
   id: number; username: string; role: Role; must_change_password: boolean; disabled_at: string | null
   created_at: string; last_login_at: string | null
 }
+
+export type IntegrationKind = 'ntfy' | 'webhook'
+export interface Integration {
+  id: number; name: string; kind: IntegrationKind
+  /** Admins only; null for other roles. Never holds a secret. */
+  config: Record<string, unknown> | null
+  has_secret: boolean; project_ids: number[]; enabled: boolean
+  last_success_at: string | null; last_error_at: string | null; last_error: string | null; updated_at: string
+}
+
+export type AlertTrigger = 'issue.new' | 'issue.regressed' | 'host.new' | 'threshold' | 'anomaly'
+export type Severity = 'info' | 'warning' | 'critical'
+export interface AlertRule {
+  id: number; project_id: number; name: string; enabled: boolean; trigger: AlertTrigger
+  filter: { and?: Cond[] }; threshold: number | null; window_minutes: number | null; severity: Severity
+  notify_resolved: boolean; state: 'ok' | 'firing'; state_changed_at: string | null; created_by: string | null
+  updated_at: string; last_delivery_at: string | null; targets: number[]
+}
+export interface Delivery {
+  id: number; rule_id: number | null; rule: string | null; integration_id: number; integration: string
+  kind: 'event' | 'firing' | 'resolved' | 'throttled'; title: string | null; status: 'pending' | 'sent' | 'failed'
+  attempts: number; created_at: string; sent_at: string | null; next_attempt_at: string
+  http_status: number | null; error: string | null
+}

@@ -1,6 +1,7 @@
 //! JSON API under `/api`. Every handler takes `Auth` (session) and checks the role it needs.
 
 pub mod admin;
+pub mod alerts;
 pub mod issues;
 pub mod query;
 pub mod views;
@@ -147,5 +148,30 @@ pub fn routes() -> axum::Router<AppState> {
             "/api/views/{id}/favorite",
             post(views::favorite).delete(views::unfavorite),
         )
+        .route(
+            "/api/integrations",
+            get(alerts::list_integrations).post(alerts::create_integration),
+        )
+        .route(
+            "/api/integrations/{id}",
+            patch(alerts::update_integration).delete(alerts::delete_integration),
+        )
+        .route(
+            "/api/integrations/{id}/test",
+            post(alerts::test_integration),
+        )
+        .route(
+            "/api/integrations/{id}/deliveries",
+            get(alerts::integration_deliveries),
+        )
+        .route(
+            "/api/alerts",
+            get(alerts::list_rules).post(alerts::create_rule),
+        )
+        .route(
+            "/api/alerts/{id}",
+            patch(alerts::update_rule).delete(alerts::delete_rule),
+        )
+        .route("/api/alerts/{id}/deliveries", get(alerts::rule_deliveries))
         .route("/api/stream", get(crate::stream::stream))
 }

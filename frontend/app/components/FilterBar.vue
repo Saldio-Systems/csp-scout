@@ -1,8 +1,15 @@
 <script setup lang="ts">
 import type { Cond, FieldDef, Op, TopRow } from '~/utils/types'
 
-const props = defineProps<{ hideNoiseToggle?: boolean }>()
+// Without `conds` the bar edits the page scope; with `v-model:conds` (alert rules) its own list,
+// limited to the fields in `only`.
+const props = defineProps<{ hideNoiseToggle?: boolean; conds?: Cond[]; only?: string[] }>()
+const emit = defineEmits<{ 'update:conds': [Cond[]] }>()
 const { state, body } = useScope()
+const conds = computed<Cond[]>({
+  get: () => props.conds ?? state.value.conds,
+  set: (v) => (props.conds ? emit('update:conds', v) : (state.value.conds = v)),
+})
 const fields = useFieldList()
 onMounted(() => loadFields().catch(() => {}))
 
@@ -35,10 +42,11 @@ const usesPickList = computed(() => isPick.value && (op.value === 'in' || op.val
 
 const fieldItems = computed(() => {
   const items = fields.value
-    .filter((f) => f.name !== 'is_noise' || props.hideNoiseToggle)
+    .filter((f) => (f.name !== 'is_noise' || props.hideNoiseToggle) && (!props.only || props.only.includes(f.name)))
     .map((f) => ({ label: fieldLabel(f.name), value: f.name }))
   const q = search.value.trim().toLowerCase()
   const tag = q.startsWith('tag.') ? q.slice(4).replace(/[^a-z0-9_.-]/g, '') : ''
+  if (props.only) return [{ id: 'fields', items }]
   return [
     { id: 'fields', items },
     { id: 'tags', label: t('filter.tags'), items: [{ label: tag ? t('filter.tag', { tag }) : t('filter.tagHint'), value: tag ? `tag.${tag}` : '', disabled: !tag }] },
@@ -76,7 +84,7 @@ async function loadFacets() {
   facetsLoading.value = true
   try {
     const r = await api<TopRow[]>(`/api/facets/${encodeURIComponent(fieldName.value)}`, {
-      body: { ...body.value, q: search.value || undefined, limit: 50 },
+      body: { ...body.value, ...(props.conds && { filter: { and: conds.value } }), q: search.value || undefined, limit: 50 },
     })
     if (mine === facetSeq) facets.value = r
   } catch {
@@ -94,7 +102,7 @@ watch(search, () => {
 watch(op, loadFacets)
 
 function edit(i: number) {
-  const c = state.value.conds[i]!
+  const c = conds.value[i]!
   reset()
   editing.value = i
   chooseField(c.field)
@@ -120,15 +128,15 @@ function apply() {
   else if (usesPickList.value) value = picked.value
   else value = field.value?.kind === 'int' ? Number(text.value) : text.value.trim()
   const c: Cond = { field: fieldName.value, op: op.value, value }
-  const conds = [...state.value.conds]
-  if (editing.value != null) conds.splice(editing.value, 1, c)
-  else conds.push(c)
-  state.value.conds = conds
+  const next = [...conds.value]
+  if (editing.value != null) next.splice(editing.value, 1, c)
+  else next.push(c)
+  conds.value = next
   open.value = false
 }
 
 function remove(i: number) {
-  state.value.conds = state.value.conds.filter((_, j) => j !== i)
+  conds.value = conds.value.filter((_, j) => j !== i)
 }
 
 function chipText(c: Cond) {
@@ -148,7 +156,7 @@ const maxCount = computed(() => Math.max(1, ...facets.value.map((f) => f.count))
   <div class="flex w-full flex-wrap items-center gap-1.5">
     <UIcon name="i-lucide-filter" class="size-4 text-muted" />
     <UBadge
-      v-for="(c, i) in state.conds" :key="i" color="primary" variant="subtle" size="lg"
+      v-for="(c, i) in conds" :key="i" color="primary" variant="subtle" size="lg"
       class="max-w-full cursor-pointer gap-1 pr-1"
     >
       <button type="button" class="flex min-w-0 items-center gap-1 text-left" :aria-label="t('filter.edit', { field: chipText(c).field })" @click="edit(i)">
@@ -209,7 +217,7 @@ const maxCount = computed(() => Math.max(1, ...facets.value.map((f) => f.count))
       </template>
     </UPopover>
 
-    <UButton v-if="state.conds.length" :label="t('filter.removeAll')" color="neutral" variant="link" size="sm" @click="state.conds = []" />
+    <UButton v-if="conds.length" :label="t('filter.removeAll')" color="neutral" variant="link" size="sm" @click="conds = []" />
 
     <div v-if="!hideNoiseToggle" class="ml-auto flex items-center">
       <USwitch v-model="state.noise" :label="t('filter.showNoise')" size="sm" :ui="{ label: 'text-muted' }" />
