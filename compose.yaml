@@ -4,8 +4,7 @@ name: cspscout
 
 services:
   db:
-    # PostgreSQL by default; set DB_IMAGE for pgrust (drop-in: same env vars, same port).
-    image: ${DB_IMAGE:-docker.io/library/postgres:18-alpine}
+    image: docker.io/library/postgres:18-alpine
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-cspscout}
@@ -92,7 +91,6 @@ services:
 
 volumes:
   db-data:
-    # Separate volume per engine: PostgreSQL and pgrust data directories are not interchangeable.
     name: ${DB_VOLUME:-cspscout-db-postgres}
   valkey-data:
   blob-data:

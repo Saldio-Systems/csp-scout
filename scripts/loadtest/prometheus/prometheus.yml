@@ -3,7 +3,7 @@ global:
   evaluation_interval: 5s
 
 scrape_configs:
-  # targets.json is rewritten by run.ps1 / run.sh: its `engine` label (postgres | pgrust | idle) tags every series.
+  # targets.json is rewritten by run.ps1 / run.sh: its `engine` label (postgres | idle) tags every series.
   - job_name: cspscout
     file_sd_configs:
       - files: [/etc/prometheus/targets.json]

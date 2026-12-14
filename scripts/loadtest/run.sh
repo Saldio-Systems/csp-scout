@@ -1,34 +1,28 @@
 #!/usr/bin/env bash
 # Linux/macOS counterpart of run.ps1, same parameters (PowerShell or GNU style).
-# Same load test against PostgreSQL and pgrust, one after the other, each on a fresh database.
-# Metrics go to Prometheus (label engine=postgres|pgrust), dashboards in Grafana, a comparison
-# table in scripts/loadtest/results/compare.md.
+# Load test against PostgreSQL on a fresh database. Metrics go to Prometheus (label engine=postgres),
+# dashboards in Grafana, a result table in scripts/loadtest/results/compare.md.
 #
-#   ./scripts/loadtest/run.sh -Keep                                  # last engine stays up, login printed at the end
-#   ./scripts/loadtest/run.sh                                        # 5 min each, 2000 ingest req/s, 10 query req/s
-#   ./scripts/loadtest/run.sh -Engines pgrust -Duration 1m -IngestRate 5000
-#   ./scripts/loadtest/run.sh --engines postgres,pgrust --duration 2m --ingest-rate 5000 --query-rate 20 --keep
+#   ./scripts/loadtest/run.sh -Keep                                  # stack stays up, login printed at the end
+#   ./scripts/loadtest/run.sh                                        # 5 min, 2000 ingest req/s, 10 query req/s
+#   ./scripts/loadtest/run.sh -Duration 1m -IngestRate 5000
+#   ./scripts/loadtest/run.sh --duration 2m --ingest-rate 5000 --query-rate 20 --keep
 set -euo pipefail
 
-engines_arg='postgres,pgrust'
+engines=(postgres)
 duration='5m'
 ingest_rate=2000
 query_rate=10
-keep=0 # leave the last engine's stack running (login is printed at the end) to look at the data in the UI
+keep=0 # leave the stack running (login is printed at the end) to look at the data in the UI
 while [ $# -gt 0 ]; do
     case "$1" in
-        -Engines | --engines) engines_arg="$2"; shift 2 ;;
         -Duration | --duration) duration="$2"; shift 2 ;;
         -IngestRate | --ingest-rate) ingest_rate="$2"; shift 2 ;;
         -QueryRate | --query-rate) query_rate="$2"; shift 2 ;;
         -Keep | --keep) keep=1; shift ;;
-        -h | --help) sed -n '2,10p' "$0"; exit 0 ;;
+        -h | --help) sed -n '2,9p' "$0"; exit 0 ;;
         *) echo "unknown argument: $1 (see --help)" >&2; exit 2 ;;
     esac
-done
-IFS=', ' read -r -a engines <<< "$engines_arg"
-for e in "${engines[@]}"; do
-    case "$e" in postgres | pgrust) ;; *) echo "unknown engine: $e (postgres | pgrust)" >&2; exit 2 ;; esac
 done
 
 export PODMAN_COMPOSE_WARNING_LOGS=false
@@ -37,7 +31,6 @@ cd "$root"
 here="$root/scripts/loadtest"
 mkdir -p "$here/results"
 
-image_for() { case "$1" in postgres) echo docker.io/library/postgres:18-alpine ;; pgrust) echo docker.io/malisper/pgrust:v0.4-beta ;; esac; }
 port="${HTTP_PORT:-8080}"
 rand_hex() { od -An -N16 -tx1 /dev/urandom | tr -d ' \n'; }
 # Throwaway credentials: every run starts on an empty database. Override .env values.
@@ -87,7 +80,7 @@ for e in "${engines[@]}"; do
     info "== $e: fresh stack"
     compose rm -sf db valkey backend frontend envoy
     podman volume rm -f "cspscout-loadtest-$e" cspscout_valkey-data > /dev/null || true
-    export DB_IMAGE="$(image_for "$e")" DB_VOLUME="cspscout-loadtest-$e"
+    export DB_VOLUME="cspscout-loadtest-$e"
     compose up -d db valkey backend frontend envoy
     wait_ready
     set_engine "$e"

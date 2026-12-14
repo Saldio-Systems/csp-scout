@@ -1,6 +1,6 @@
 {
  "uid": "cspscout-loadtest",
- "title": "CSPScout Load Test: PostgreSQL vs. pgrust",
+ "title": "CSPScout Load Test",
  "schemaVersion": 39,
  "time": {
   "from": "now-30m",

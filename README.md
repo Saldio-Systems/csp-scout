@@ -30,7 +30,7 @@ The screenshots show 14 days of generated demo data for `shop.example.com`, `www
 | Backend | Rust (axum) | `backend/` |
 | Frontend | Nuxt 4 (SPA), served by nginx | `frontend/` |
 | Edge proxy | Envoy: `/api/` and `/r/` go to the backend, everything else to the frontend | `deploy/envoy/` |
-| Database | PostgreSQL 18 (default) or pgrust | – |
+| Database | PostgreSQL 18 | – |
 | Cache and realtime | Valkey | – |
 
 How a CSP report travels from the browser into the database:
@@ -86,7 +86,7 @@ CSP Scout accepts the official Sentry SDKs (epic #1, protocol notes in [docs/sen
 Sentry.init({ dsn: "https://<key>@cspscout.example.org/<project id>" })
 ```
 
-Envelopes are authenticated, decompressed (`gzip`, `deflate`, `br`, `zstd`), rate-limited and answered as Sentry does. Error events become issues next to the CSP issues (grouping: [ADR 0016](docs/adr/0016-error-grouping-v1.md)); logs, sessions and the other item types are accepted and dropped until their phase. SDK drop counts from `client_report` show up in `/metrics` (`cspscout_sentry_client_discarded_total`).
+Envelopes are authenticated, decompressed (`gzip`, `deflate`, `br`, `zstd`), rate-limited and answered as Sentry does. Error events become issues next to the CSP issues (grouping: [ADR 0016](docs/adr/0016-error-grouping-v1.md)). An error issue shows the exception chain with source lines, breadcrumbs, context, tag distribution and every event; logs, sessions and the other item types are accepted and dropped until their phase. SDK drop counts from `client_report` show up in `/metrics` (`cspscout_sentry_client_discarded_total`).
 
 **Source maps.** Create an upload token under **Settings → Upload tokens** (analysts and admins; the token can only upload for its projects and read nothing, [ADR 0014](docs/adr/0014-project-scoped-upload-tokens.md)). Then, after a build with source maps:
 
@@ -110,21 +110,16 @@ Each project has a privacy level for Sentry data (admins only, audited, [ADR 001
 just dev-deps       # DB and Valkey in containers, on 127.0.0.1
 just dev-backend    # cargo run, port 8080, credentials from .env
 just dev-frontend   # nuxt dev, port 3000, proxies /api to :8080
-just test-db        # integration tests against the dev-deps DB (PostgreSQL or pgrust)
+just test-db        # integration tests against the dev-deps DB and Valkey
 ```
 
-Migrations live in `backend/migrations/`. They are plain SQL, run on PostgreSQL and pgrust, and are embedded in the binary. A new migration is a new file with a higher number; never change an existing one.
+Migrations live in `backend/migrations/`. They are plain SQL for PostgreSQL 18 and are embedded in the binary. A new migration is a new file with a higher number; never change an existing one.
 
-## Choosing the database
+## External database
 
-In `.env`:
+Compose runs PostgreSQL 18 in a container. To use your own PostgreSQL 18 instead, set in `.env`:
 
 ```sh
-# pgrust (beta, AGPL-3.0, PG18-compatible), with its own volume per engine
-DB_IMAGE=docker.io/malisper/pgrust:v0.4-beta
-DB_VOLUME=cspscout-db-pgrust
-
-# External PostgreSQL
 PGHOST=db.example.org
 PGSSLMODE=require
 ```
@@ -276,21 +271,21 @@ python scripts/loadgen/loadgen.py --url http://localhost:8080 --key <ingest key>
 
 The generator sends a realistic mix: analytics and font hosts, inline code, eval, browser extensions (noise), report-only and enforce, legacy and Reporting API formats, several browsers and devices, and an occasional new origin. `--skimmer` simulates a card skimmer on checkout pages, `--spike` a burst every minute. It needs only the Python standard library.
 
-### Load test: PostgreSQL vs. pgrust
+### Load test
 
 ```sh
-./scripts/loadtest/run.sh                      # Linux/macOS: 5 min each, 2000 ingest req/s + 10 dashboard queries/s
-./scripts/loadtest/run.sh -IngestRate 5000 -Duration 2m -Engines pgrust
+./scripts/loadtest/run.sh                      # Linux/macOS: 5 min, 2000 ingest req/s + 10 dashboard queries/s
+./scripts/loadtest/run.sh -IngestRate 5000 -Duration 2m
 ```
 
 ```powershell
 ./scripts/loadtest/run.ps1                     # Windows, same parameters
-./scripts/loadtest/run.ps1 -IngestRate 5000 -Duration 2m -Engines pgrust
+./scripts/loadtest/run.ps1 -IngestRate 5000 -Duration 2m
 ```
 
-`just loadtest <args>` picks the right script. `run.sh` also accepts `--engines postgres,pgrust --duration 2m --ingest-rate 5000 --query-rate 20 --keep`. It needs bash, curl and Podman. With rootless Podman on Linux, enable the API socket first: `systemctl --user enable --now podman.socket`.
+`just loadtest <args>` picks the right script. `run.sh` also accepts `--duration 2m --ingest-rate 5000 --query-rate 20 --keep`. It needs bash, curl and Podman. With rootless Podman on Linux, enable the API socket first: `systemctl --user enable --now podman.socket`.
 
-The script starts Prometheus, Grafana and the Podman exporter. It then runs the same k6 test (`scripts/loadtest/k6.js`) for each engine in turn, each on a fresh database. Measured are:
+The script starts Prometheus, Grafana and the Podman exporter. It then runs the k6 test (`scripts/loadtest/k6.js`) on a fresh database. Measured are:
 
 - **RED:** Envoy, per endpoint
 - **Ingest pipeline:** `/metrics` on the backend
@@ -299,8 +294,8 @@ The script starts Prometheus, Grafana and the Podman exporter. It then runs the 
 
 Every series carries the label `engine`. Results:
 
-- Grafana (http://127.0.0.1:3000, dashboard "CSPScout Load Test"): select a time range covering both runs; the table "Engine-Vergleich" (engine comparison) puts them side by side
-- `scripts/loadtest/results/compare.md`: comparison table
+- Grafana (http://127.0.0.1:3000, dashboard "CSPScout Load Test"): select a time range covering the run
+- `scripts/loadtest/results/compare.md`: result table
 - `scripts/loadtest/results/<engine>-k6.json`: the client's view
 
 Monitoring keeps running after the test. Stop it with `podman compose -f compose.yaml -f scripts/loadtest/compose.loadtest.yaml down`.

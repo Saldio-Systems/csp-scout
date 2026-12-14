@@ -1,14 +1,7 @@
 <script setup lang="ts">
 import type { DropdownMenuItem } from '@nuxt/ui'
 import type { EChartsOption } from 'echarts'
-import type { Assignee, Issue } from '~/utils/types'
-
-/** The stored event as far as this page reads it (normalised at ingest). */
-interface Frame { filename?: string; abs_path?: string; function?: string; lineno?: number; colno?: number; context_line?: string; in_app?: boolean }
-interface StoredEvent {
-  message?: string
-  exception?: { values: { type?: string; value?: string; stacktrace?: { frames: Frame[] } }[] }
-}
+import type { Assignee, Issue, StoredEvent, TagCount } from '~/utils/types'
 
 interface Detail {
   issue: Issue
@@ -20,6 +13,7 @@ interface Detail {
   samples: { id: number; received_at: string; document_path: string; blocked_uri: string; sample: string | null; browser_version: string; os: string; env: string; release: string; line_no: number | null }[]
   comments: { id: number; body: string; created_at: string; author: string | null }[]
   latest_event: StoredEvent | null
+  tags: TagCount[]
 }
 
 const route = useRoute()
@@ -104,9 +98,17 @@ async function merge() {
   }
 }
 
-/** Newest exception first, frames callee first: the way a stack trace is read. */
-const exceptions = computed(() => [...(d.value?.latest_event?.exception?.values ?? [])].reverse()
-  .map((e) => ({ ...e, frames: [...(e.stacktrace?.frames ?? [])].reverse() })))
+// The event on show: the latest unless one was picked from the events list.
+const picked = ref<{ id: number; received_at: string; data: StoredEvent } | null>(null)
+watch(id, () => (picked.value = null))
+const ev = computed(() => picked.value?.data ?? d.value?.latest_event ?? null)
+async function pick(eventId: number) {
+  try {
+    picked.value = await api<{ id: number; received_at: string; data: StoredEvent }>(`/api/events/${eventId}`)
+  } catch (e) {
+    toast.add({ title: t('common.failed'), description: errorMessage(e), color: 'error' })
+  }
+}
 const lifecycleNote = computed(() => {
   const x = i.value
   if (!x) return ''
@@ -202,21 +204,18 @@ const lists = computed(() => d.value ? [
             <dt class="text-muted">{{ t('issue.releaseRange') }}</dt><dd class="mono">{{ i!.first_release || '–' }} / {{ i!.last_release || '–' }}</dd>
           </dl>
         </section>
-        <Panel v-if="isError" :title="t('issue.latestEvent')" :empty="!d.latest_event">
-          <p v-if="d.latest_event?.message && !exceptions.length" class="mono text-sm">{{ d.latest_event.message }}</p>
-          <div v-for="(e, n) in exceptions" :key="n" class="space-y-2" :class="n > 0 && 'mt-4'">
-            <p class="mono text-sm"><b class="text-highlighted">{{ e.type }}</b><span v-if="e.value">: {{ e.value }}</span></p>
-            <ol v-if="e.frames.length" class="divide-y divide-default rounded-md border border-default text-xs">
-              <li v-for="(f, k) in e.frames" :key="k" class="px-3 py-1.5" :class="!f.in_app && 'text-muted'">
-                <span class="mono">{{ f.filename || f.abs_path || '?' }}</span>
-                <span v-if="f.lineno">:{{ f.lineno }}<span v-if="f.colno">:{{ f.colno }}</span></span>
-                <span v-if="f.function" class="ml-1">{{ t('issue.in') }} <span class="mono">{{ f.function }}</span></span>
-                <pre v-if="f.context_line" class="mono mt-1 overflow-x-auto text-muted">{{ f.context_line.trim() }}</pre>
-              </li>
-            </ol>
-            <p v-else class="text-sm text-muted">{{ t('issue.noStack') }}</p>
-          </div>
-        </Panel>
+        <template v-if="isError">
+          <Panel :title="picked ? t('issue.eventAt', { at: dateTime(picked.received_at) }) : t('issue.latestEvent')" :empty="!ev">
+            <template v-if="picked" #actions>
+              <UButton :label="t('issue.latestEvent')" icon="i-lucide-arrow-up-to-line" size="xs" color="neutral" variant="ghost" @click="picked = null" />
+            </template>
+            <ExceptionChain v-if="ev" :event="ev" />
+          </Panel>
+          <Panel v-if="ev?.breadcrumbs?.values.length" :title="t('issue.breadcrumbs')">
+            <Breadcrumbs :crumbs="ev.breadcrumbs.values" />
+          </Panel>
+          <Panel v-if="ev" :title="t('issue.context')"><ContextsPanel :event="ev" /></Panel>
+        </template>
 
         <section v-else class="rounded-lg border border-default p-4">
           <dl class="grid gap-x-6 gap-y-2 text-sm sm:grid-cols-[9rem_1fr]">
@@ -256,6 +255,13 @@ const lists = computed(() => d.value ? [
             </li>
           </ul>
         </Panel>
+
+        <template v-if="isError">
+          <Panel :title="t('issue.tags')" :hint="t('issue.tagsHint')" :empty="!d.tags.length" empty-text="–">
+            <TagDistribution :tags="d.tags" />
+          </Panel>
+          <EventsList :issue-id="id" :selected="picked?.id ?? null" @select="pick" />
+        </template>
 
         <Panel :title="t('issue.comments')">
           <ul v-if="d.comments.length" class="mb-4 space-y-3">

@@ -363,7 +363,7 @@ async fn shutdown() {
     tracing::info!("shutting down");
 }
 
-/// Integration tests: need PostgreSQL or pgrust (PG* variables) and Valkey (VALKEY_URL).
+/// Integration tests: need PostgreSQL (PG* variables) and Valkey (VALKEY_URL).
 /// Run with `cargo test -- --include-ignored` (see `just test-db`).
 #[cfg(test)]
 mod tests {
@@ -623,7 +623,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "needs PostgreSQL/pgrust and Valkey"]
+    #[ignore = "needs PostgreSQL and Valkey"]
     async fn health_and_ready_ok() {
         let (db, valkey) = deps().await;
         let addr = spawn(state(db, valkey).0).await;
@@ -657,7 +657,7 @@ mod tests {
 
     /// Fixtures in, rows and a live message out: the whole ingest path on a real database.
     #[tokio::test]
-    #[ignore = "needs PostgreSQL/pgrust and Valkey"]
+    #[ignore = "needs PostgreSQL and Valkey"]
     async fn ingest_end_to_end() {
         let (db, valkey) = deps().await;
         let (project, key) = new_project(&db).await;
@@ -885,7 +885,7 @@ mod tests {
     /// Source maps (#18): a token uploads a bundle the way sentry-cli does (options → chunks →
     /// assemble), the captured `scripts/sentry-demo` event comes back with original frames.
     #[tokio::test]
-    #[ignore = "needs PostgreSQL/pgrust and Valkey"]
+    #[ignore = "needs PostgreSQL and Valkey"]
     async fn source_map_upload_end_to_end() {
         let (db, valkey) = deps().await;
         let (project, key) = new_project(&db).await;
@@ -1136,7 +1136,7 @@ mod tests {
     /// Sentry SDK endpoints (#17): real browser SDK envelopes, compression, auth, rate limits,
     /// and CSP reports via `/security/` ending up as issues.
     #[tokio::test]
-    #[ignore = "needs PostgreSQL/pgrust and Valkey"]
+    #[ignore = "needs PostgreSQL and Valkey"]
     async fn sentry_end_to_end() {
         let (db, valkey) = deps().await;
         let (project, key) = new_project(&db).await;
@@ -1413,7 +1413,7 @@ mod tests {
     /// Lifecycle for every issue type (ADR 0013) through the API: resolve in next release,
     /// archive until N more events, priority, assignee and merge (errors and CSP).
     #[tokio::test]
-    #[ignore = "needs PostgreSQL/pgrust and Valkey"]
+    #[ignore = "needs PostgreSQL and Valkey"]
     async fn issue_lifecycle_end_to_end() {
         let (db, valkey) = deps().await;
         let (project, key) = new_project(&db).await;
@@ -1529,6 +1529,39 @@ mod tests {
             400
         );
         assert_eq!(patch(id, json!({ "status": "regressed" })).await, 400);
+
+        // Detail view: tag distribution, events newest first, one event by id.
+        let get = |path: String| {
+            let viewer_c = viewer_c.clone();
+            async move { api(addr, "GET", &path, &viewer_c, Value::Null).await }
+        };
+        let detail = get(format!("/api/issues/{id}")).await.json();
+        let release = detail["tags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["key"] == "release")
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(release["total"], 5, "{detail}");
+        assert_eq!(
+            release["values"],
+            json!([{ "value": "shop@2", "count": 3 }, { "value": "shop@1", "count": 2 }])
+        );
+        assert_eq!(detail["samples"], json!([]));
+        let events = get(format!("/api/issues/{id}/events")).await.json();
+        let items = events["items"].as_array().unwrap();
+        assert_eq!(items.len(), 5, "{events}");
+        assert_eq!(items[0]["message"], "x of 5");
+        assert_eq!(items[0]["release"], "shop@2");
+        let later = get(format!("/api/issues/{id}/events?offset=4"))
+            .await
+            .json();
+        assert_eq!(later["items"][0]["message"], "x of 1");
+        let first = get(format!("/api/events/{}", items[4]["id"])).await.json();
+        assert_eq!(first["issue_id"], id);
+        assert_eq!(first["data"]["exception"]["values"][0]["value"], "x of 1");
+        assert_eq!(get("/api/events/0".into()).await.status, 404);
 
         // Priority by hand, assignee set and cleared; viewers may not change anything.
         assert_eq!(patch(id, json!({ "priority": "low" })).await, 204);
@@ -1689,7 +1722,7 @@ mod tests {
 
     /// Privacy level per project (ADR 0015): admins only, validated, audited.
     #[tokio::test]
-    #[ignore = "needs PostgreSQL/pgrust and Valkey"]
+    #[ignore = "needs PostgreSQL and Valkey"]
     async fn privacy_level_admin_only_and_audited() {
         let (db, valkey) = deps().await;
         let (project, _) = new_project(&db).await;
@@ -1755,7 +1788,7 @@ mod tests {
 
     /// Login, roles, CSRF, brute-force lock, and every analytics endpoint against real data.
     #[tokio::test]
-    #[ignore = "needs PostgreSQL/pgrust and Valkey"]
+    #[ignore = "needs PostgreSQL and Valkey"]
     async fn auth_and_api_end_to_end() {
         let (db, valkey) = deps().await;
         // All logins come from 127.0.0.1: start without the IP lock of an earlier run.
@@ -2262,7 +2295,7 @@ mod tests {
 
     /// Integrations and rules through the API, then ingest -> outbox -> dispatcher -> HTTP target.
     #[tokio::test]
-    #[ignore = "needs PostgreSQL/pgrust and Valkey"]
+    #[ignore = "needs PostgreSQL and Valkey"]
     async fn alerts_end_to_end() {
         let (db, valkey) = deps().await;
         let _: () = redis::cmd("DEL")
@@ -2669,7 +2702,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "needs PostgreSQL/pgrust"]
+    #[ignore = "needs PostgreSQL"]
     async fn migrations_are_idempotent_and_constraints_hold() {
         let pool = tokio::time::timeout(Duration::from_secs(30), db::connect())
             .await
