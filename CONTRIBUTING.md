@@ -60,6 +60,15 @@ CI measures coverage for the backend and the frontend and sends it to [Codecov](
 
 **Test coverage must not decrease.** If a check fails, add tests until it passes.
 
+**Existing tests are fixed.** If your change makes an existing test fail, fix the code, not the test. Changing, deleting or skipping an existing test needs a good reason and a maintainer's approval ([ADR 0023](docs/adr/0023-existing-tests-change-only-with-approval.md)):
+
+1. In the pull request, fill in the section *Changes to existing tests*: which test, the reason, and a concrete example. Valid reasons are a deliberate behaviour change (link the issue or ADR), a test that is itself wrong (for example it depends on the clock), or a renamed function where only the call changes, not the assertion.
+2. A maintainer reads it and sets the label `test-change-approved`.
+
+Example: *"The `views` test expects 403 when a viewer opens someone else's private view. Issue #61 decided to answer 404 so the API does not reveal that the view exists. Input: `GET /api/views/7` as viewer; old expectation 403, new 404."* Not a reason: "the test fails after my change" or "the assertion was too strict".
+
+The CI check `Test guard / existing-tests` enforces this. Adding new tests never needs approval.
+
 ## 6. Open the pull request
 
 - Target `main`, and write `Closes #123` in the description so the issue closes on merge.
