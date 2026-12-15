@@ -384,7 +384,8 @@ pub async fn screenshot(
 ) -> ApiResult<Response> {
     let row: Option<(i64, String, Option<String>)> = sqlx::query_as(
         "SELECT project_id, event_id, data->'feedback'->'screenshot'->>'content_type' FROM events
-         WHERE issue_id = $1 ORDER BY received_at DESC, id DESC LIMIT 1",
+         WHERE issue_id = $1 AND data->'feedback' ? 'screenshot'
+         ORDER BY received_at DESC, id DESC LIMIT 1",
     )
     .bind(id)
     .fetch_optional(&s.db)

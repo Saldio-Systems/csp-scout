@@ -25,7 +25,7 @@ We will count sessions as Sentry's own ingest does, by status counters per hour,
 - Adoption = a release's share of the started sessions in the same range and environment filter.
 - Feedback: one issue per feedback (`report_type = 'feedback'`, fingerprint from its `event_id`), its event in `events` through the error writer. `user_report` is mapped to the same shape; its `event_id` names the error it belongs to.
 - Privacy ([0015](0015-per-project-privacy-levels.md)): the message is kept in both levels (free text, as log bodies); `strict` drops `name` and `contact_email`; the page URL loses its query string.
-- Screenshot: the first attachment of the envelope that starts with PNG, JPEG or WebP magic bytes, at most 5 MiB, at `attachments/<project>/<event_id>/screenshot`, kept in both levels like replays. It is served only to signed-in users, with its sniffed type, `nosniff` and `Content-Security-Policy: sandbox`. It goes with its event: once the event is deleted (90 days), the orphan sweep of [0012](0012-blob-storage-via-object-store.md) removes it.
+- Screenshot: the first attachment of the envelope that starts with PNG, JPEG or WebP magic bytes, at most 5 MiB, at `attachments/<project>/<event_id>/screenshot`, kept in both levels like replays. It is written create-only: the `event_id` comes from the client and the DSN key is public, so a resend with the same `event_id` keeps the first screenshot. It is served only to signed-in users, with its sniffed type, `nosniff` and `Content-Security-Policy: sandbox`. It goes with its event: once the event is deleted (90 days), the orphan sweep of [0012](0012-blob-storage-via-object-store.md) removes it.
 
 ## Consequences
 

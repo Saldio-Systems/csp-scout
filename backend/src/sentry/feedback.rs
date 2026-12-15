@@ -8,7 +8,7 @@ use crate::blob::Blobs;
 use crate::enrich::{clean_or_cut, sha256, truncate};
 use crate::ingest::writer;
 use object_store::path::Path as BlobPath;
-use object_store::{ObjectStoreExt, PutPayload};
+use object_store::{ObjectStoreExt, PutMode, PutPayload};
 use redis::aio::ConnectionManager;
 use serde_json::{Map, Value, json};
 use sqlx::PgPool;
@@ -150,10 +150,16 @@ async fn run(
                 if let Some((bytes, content_type)) = shot {
                     let size = bytes.len();
                     let key = BlobPath::from(screenshot_key(e.project_id, &e.event_id));
-                    match blobs.put(&key, PutPayload::from(bytes)).await {
+                    // The event_id comes from the client and the DSN key is public: the first
+                    // screenshot of an event stays, a resend cannot replace it.
+                    let put = blobs.put_opts(&key, PutPayload::from(bytes), PutMode::Create.into());
+                    match put.await {
                         Ok(_) => {
                             e.data["feedback"]["screenshot"] =
                                 json!({ "content_type": content_type, "size": size });
+                        }
+                        Err(object_store::Error::AlreadyExists { .. }) => {
+                            tracing::warn!(event_id = %e.event_id, "feedback screenshot exists, kept");
                         }
                         Err(err) => tracing::warn!(error = %err, "feedback screenshot not stored"),
                     }

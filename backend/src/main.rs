@@ -3413,6 +3413,19 @@ mod tests {
             .payload
             .to_vec();
         assert_eq!(body, png);
+        // The DSN key is public: a resend with the same event_id must not replace the screenshot.
+        let original = include_bytes!("../tests/fixtures/sentry-browser-feedback.envelope");
+        let at = original
+            .windows(png.len())
+            .position(|w| w == png.as_slice())
+            .unwrap();
+        let mut forged = original.to_vec();
+        forged[at + png.len() - 1] ^= 0xff;
+        post(forged).await;
+        assert_eq!(wait_for(&db, errors, project, 3).await, 3);
+        let (head, body) = raw(format!("/api/issues/{id}/screenshot")).await;
+        assert!(head.starts_with("http/1.1 200"), "{head}");
+        assert_eq!(body, png, "the first screenshot stays");
         let (head, _) = raw(format!("/api/issues/{error_issue}/screenshot")).await;
         assert!(head.starts_with("http/1.1 404"), "{head}");
         let key = object_store::path::Path::from(sentry::feedback::screenshot_key(
