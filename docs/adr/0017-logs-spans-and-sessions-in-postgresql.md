@@ -27,3 +27,19 @@ We will store logs, spans and session aggregates in PostgreSQL and keep [0001](0
 
 - **ClickHouse for logs and spans** – built for this load, but one more service and a second query language for an expected load PostgreSQL can carry.
 - **Logs and spans in the blob store** – cheap storage, but no filtering or search.
+
+## Measurement
+
+Logs, #19, 2026-12-15. `scripts/loadgen/loadgen.py --logs 100`: envelopes shaped like the browser SDK's, 100 logs of one trace each, 7 attributes per log. One release build of the backend with default settings (`RATE_LIMIT_IP` and `RATE_LIMIT_SENTRY` raised for the load generator), PostgreSQL 18 and Valkey 9 in containers, all on one Apple M4 Max laptop (16 cores, 128 GB), 60 s per step:
+
+| Offered | Stored | Answered `429` |
+|---|---|---|
+| 1 000 logs/s | 1 000 logs/s | 0 |
+| 5 000 logs/s | 5 000 logs/s | 0 |
+| 10 000 logs/s | 10 000 logs/s | 0 |
+| unthrottled, about 128 000 logs/s | about 47 000 logs/s | the rest: queue full, the SDK backs off |
+
+- Storage: about 420 bytes per log with indexes (3.8 million logs: 1.24 GB table, 0.36 GB indexes). 1 000 logs/s for 14 days are about 1.2 billion logs, about 500 GB.
+- Queries on 3.8 million logs of one project, 1 h and 24 h ranges: list, histogram from the rollup, level and attribute filters and pick lists 2–6 ms. A message search that matches nothing reads every log in the range: 0.9 s for the list, 1.5 s for the histogram, growing with the number of logs in the range.
+- Ceiling: ingest is not the limit at the expected 1 000 logs/s. The limits are disk (about 500 GB per 1 000 logs/s at 14 days) and message search over long ranges. The numbers come from a laptop with the database on local SSD; a server with network storage will be slower, so measure again on the target hardware.
+- Follow-up: a trigram index (`pg_trgm`) for message search when searches over days get slow.

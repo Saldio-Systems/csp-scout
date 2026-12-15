@@ -9,7 +9,7 @@ Sentry's develop docs moved from `develop.sentry.dev/sdk/data-model/*` to `devel
 | Sentry area | Envelope item(s) | CSP Scout | Issue |
 |---|---|---|---|
 | Errors and issues | `event`, `attachment` | Phase 1 | #18 |
-| Logs | `log` | Phase 2 | #19 |
+| Logs | `log` | Phase 2, stored | #19 |
 | Release health | `session`, `sessions` | Phase 3 | #20 |
 | User feedback | `feedback`, `user_report` (deprecated) | Phase 3 | #20 |
 | Tracing, Web Vitals | `transaction`, `span` | Phase 4 | #21 |
@@ -120,6 +120,8 @@ Sources: sentry-cli [`src/api/mod.rs`](https://github.com/getsentry/sentry-cli/b
 - `log`, `span` (v2) and `trace_metric` share one container: item header with `item_count` and `content_type` (`application/vnd.sentry.items.log+json`, `…span.v2+json`, `…trace-metric+json`), payload `{"version": 2, "ingest_settings": {…}, "items": […]}`.
 - Typed attributes: `{"value": …, "type": "string|boolean|integer|double|array"}`, optional `unit`.
 - A log: `timestamp`, `trace_id`, `span_id?`, `level` (`trace|debug|info|warn|error|fatal`), `body`, `severity_number?`, `attributes` (`sentry.environment`, `sentry.release`, `sentry.message.template`, `sentry.replay_id`, …). Up to 100 logs per envelope. JS: `Sentry.logger.*`, `consoleLoggingIntegration`.
+- What CSP Scout stores of a log (#19): `timestamp` (never more than a minute ahead of receipt), `trace_id`, `span_id`, `level` (`warning` → `warn`, else from `severity_number`, else `info`), `severity_number`, `body` (up to 8 KiB), and `sentry.release`, `sentry.environment` and `sentry.message.template` as columns. Up to 100 other attributes, values as text (up to 1 KiB), with the privacy level applied: `strict` keeps only a hash of `user.id` of the `user.*` attributes; network addresses, HTTP headers and keys named like secrets are never stored; URLs lose their query string. At most 1 000 logs per item; a log without a body is dropped.
+- Captured fixtures: `backend/tests/fixtures/sentry-browser-logs.envelope` (`Sentry.logger.*`) and `sentry-browser-console-logs.envelope` (`consoleLoggingIntegration`), from `npm run capture-logs` in `scripts/sentry-demo`.
 - Transactions (`transaction` item with `contexts.trace`, `spans`, `measurements`) are still the default in most SDKs; span v2 (`traceLifecycle: 'stream'` in JS) will replace them. Both must be accepted.
 - Web Vitals: `measurements.lcp|fcp|ttfb` (ms) and `cls` on the pageload transaction; INP as its own `ui.interaction.*` span.
 - Trace propagation: `sentry-trace: <trace_id>-<span_id>[-<sampled>]` and `baggage` with `sentry-*` keys.
