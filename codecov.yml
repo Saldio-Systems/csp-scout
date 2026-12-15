@@ -1,0 +1,42 @@
+# Coverage gate for pull requests (ADR 0022). Statuses are named codecov/<kind>/<flag>.
+codecov:
+  require_ci_to_pass: true
+
+coverage:
+  precision: 1
+  status:
+    # Coverage must not decrease: compared with the base commit, 0.5 % allowed for rounding noise.
+    project:
+      backend:
+        flags: [backend]
+        target: auto
+        threshold: 0.5%
+      frontend:
+        flags: [frontend]
+        target: auto
+        threshold: 0.5%
+    # Lines a pull request adds or changes.
+    patch:
+      backend:
+        flags: [backend]
+        target: 80%
+      frontend:
+        flags: [frontend]
+        target: 80%
+        informational: true # Vue pages have no component tests yet
+
+flags:
+  backend:
+    paths: [backend/]
+  frontend:
+    paths: [frontend/]
+
+comment:
+  layout: "diff, flags, files"
+  require_changes: false
+
+ignore:
+  - "backend/tests/**"
+  - "backend/build.rs"
+  - "frontend/test/**"
+  - "scripts/**"

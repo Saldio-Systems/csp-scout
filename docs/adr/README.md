@@ -35,3 +35,4 @@ An ADR records one architecture decision: the context that forced it, what we de
 | [0019](0019-release-pipeline-and-supply-chain.md) | Draft releases from a release branch, static binaries and attested images on GHCR | Proposed |
 | [0020](0020-postgresql-18-only.md) | Support PostgreSQL 18 only | Accepted |
 | [0021](0021-kubernetes-and-openshift-via-kustomize.md) | Kubernetes and OpenShift via Kustomize, no Helm chart for now | Proposed |
+| [0022](0022-test-coverage-with-codecov.md) | Test coverage on Codecov, gated so it never decreases | Accepted |

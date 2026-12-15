@@ -45,6 +45,12 @@ test-db $PGHOST="127.0.0.1" $PGUSER=env("POSTGRES_USER", "cspscout") $PGPASSWORD
 [working-directory: 'frontend']
 test-frontend:
     npm run typecheck
+    npm test
+
+# Coverage report as on CI (needs cargo-llvm-cov; DB tests need `just dev-deps`, see test-db)
+coverage:
+    cd backend && cargo llvm-cov --summary-only
+    cd frontend && npm run coverage
 
 lint: lint-backend
 

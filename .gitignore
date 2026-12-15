@@ -5,6 +5,7 @@
 
 # rust
 backend/target/
+backend/lcov.info
 # local blob store of `cargo run` (BLOB_DIR default)
 backend/data/
 

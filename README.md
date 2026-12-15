@@ -4,6 +4,14 @@
 
 # CSP Scout
 
+[![CI](https://github.com/Saldio-Systems/csp-scout/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Saldio-Systems/csp-scout/actions/workflows/ci.yml)
+[![Coverage backend](https://codecov.io/gh/Saldio-Systems/csp-scout/branch/main/graph/badge.svg?flag=backend)](https://codecov.io/gh/Saldio-Systems/csp-scout?flags%5B0%5D=backend)
+[![Coverage frontend](https://codecov.io/gh/Saldio-Systems/csp-scout/branch/main/graph/badge.svg?flag=frontend)](https://codecov.io/gh/Saldio-Systems/csp-scout?flags%5B0%5D=frontend)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+<!-- ALL-CONTRIBUTORS-BADGE:START - Do not remove or modify this section -->
+[![All Contributors](https://img.shields.io/badge/all_contributors-1-orange.svg?style=flat-square)](#contributors-)
+<!-- ALL-CONTRIBUTORS-BADGE:END -->
+
 <a href="https://buymeacoffee.com/achimgrolimund"><img src="https://img.buymeacoffee.com/button-api/?text=Buy%20me%20a%20coffee&emoji=%E2%98%95&slug=achimgrolimund&button_colour=FFDD00&font_colour=000000&font_family=Cookie&outline_colour=000000&coffee_colour=ffffff" alt="Buy me a coffee" height="40"></a>
 
 CSP Scout collects, stores and analyzes Content Security Policy reports. It is self-hosted, privacy-friendly and live: you see which scripts, hosts and inline code your policy blocks, spot injected code such as card skimmers or XSS probes as soon as it appears, and triage what needs fixing. Roadmap and status: [PLAN.md](PLAN.md).
@@ -251,6 +259,30 @@ Monitoring keeps running after the test. Stop it with `podman compose -f compose
 ## Brand
 
 Logo, mark and app icon are in [`docs/brand/`](docs/brand/) as SVG, with light and dark variants. The social preview image is `docs/brand/social-preview.png` (English) and `docs/brand/social-preview-de.png` (German). The favicon set (`.ico`, SVG, Apple touch icon, web manifest icons) is in `frontend/public/`.
+
+## Contributing
+
+Contributions are welcome. Open an issue first, claim it, branch from it and send a pull request; test coverage must not decrease. The details are in [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Contributors
+
+Thanks to everyone who has contributed to CSP Scout. The list is generated from [`.all-contributorsrc`](.all-contributorsrc); [CONTRIBUTING.md](CONTRIBUTING.md#add-yourself-to-the-contributors) says how to add yourself.
+
+<!-- ALL-CONTRIBUTORS-LIST:START - Do not remove or modify this section -->
+<!-- prettier-ignore-start -->
+<!-- markdownlint-disable -->
+<table>
+  <tbody>
+    <tr>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/AchimGrolimund"><img src="https://avatars.githubusercontent.com/u/22026079?v=4&size=100" width="100px" height="100px" alt="Achim Grolimund"/><br /><sub><b>Achim Grolimund</b></sub></a><br /><a href="https://github.com/Saldio-Systems/csp-scout/commits?author=AchimGrolimund" title="Code">💻</a> <a href="https://github.com/Saldio-Systems/csp-scout/commits?author=AchimGrolimund" title="Documentation">📖</a> <a href="#infra-AchimGrolimund" title="Infrastructure (Hosting, Build-Tools, etc)">🚇</a> <a href="#maintenance-AchimGrolimund" title="Maintenance">🚧</a> <a href="https://github.com/Saldio-Systems/csp-scout/commits?author=AchimGrolimund" title="Tests">⚠️</a></td>
+    </tr>
+  </tbody>
+</table>
+
+<!-- markdownlint-restore -->
+<!-- prettier-ignore-end -->
+
+<!-- ALL-CONTRIBUTORS-LIST:END -->
 
 ## License
 
