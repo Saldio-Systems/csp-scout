@@ -19,6 +19,12 @@
 - Grep/Read only for exact strings, configs, files neither graph covers, or
   lines you are about to change.
 - Put the same rule in the prompt of any subagent that searches the repo.
+- Both tools are optional. If `.codegraph/` or `graphify-out/graph.json` is
+  missing, search the normal way.
+- graphify setup, once per clone: `/graphify .` builds the graph and
+  `graphify hook install` rebuilds the code part on commit and checkout. The
+  project hooks in `.claude/` refresh code after each turn and say when
+  changed docs need `/graphify . --update`.
 
 ## Security skills
 
