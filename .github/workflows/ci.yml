@@ -6,9 +6,6 @@ on:
     paths:
       - "backend/**"
       - "frontend/**"
-      - "compose.yaml" # images job builds it
-      - ".env.example" # images job copies it
-      - "deploy/k8s/**"
       - ".github/workflows/ci.yml"
   # No paths filter: every PR must report the required Codecov statuses (see codecov.yml).
   pull_request:
@@ -103,6 +100,8 @@ jobs:
       - run: npm run build
 
   images:
+    # main gets the same tree the PR tested (strict branch protection); nothing to upload.
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     needs: [backend, backend-db, frontend]
     steps:
@@ -112,6 +111,8 @@ jobs:
       - run: docker compose build
 
   k8s:
+    # main gets the same tree the PR tested (strict branch protection); nothing to upload.
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
