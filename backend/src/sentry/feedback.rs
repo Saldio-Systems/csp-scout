@@ -8,7 +8,7 @@ use crate::blob::Blobs;
 use crate::enrich::{clean_or_cut, sha256, truncate};
 use crate::ingest::writer;
 use object_store::path::Path as BlobPath;
-use object_store::{ObjectStoreExt, PutMode, PutPayload};
+use object_store::{PutMode, PutPayload};
 use redis::aio::ConnectionManager;
 use serde_json::{Map, Value, json};
 use sqlx::PgPool;
