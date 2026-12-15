@@ -34,4 +34,4 @@ An ADR records one architecture decision: the context that forced it, what we de
 | [0018](0018-stable-user-id-hmac-for-sentry-events.md) | Stable HMAC for Sentry `user.id`, with its own secret | Accepted |
 | [0019](0019-release-pipeline-and-supply-chain.md) | Draft releases from a release branch, static binaries and attested images on GHCR | Proposed |
 | [0020](0020-postgresql-18-only.md) | Support PostgreSQL 18 only | Accepted |
-| [0021](0021-kubernetes-and-openshift-via-kustomize.md) | Kubernetes and OpenShift via Kustomize, no Helm chart yet | Proposed |
+| [0021](0021-kubernetes-and-openshift-via-kustomize.md) | Kubernetes and OpenShift via Kustomize, no Helm chart | Proposed |

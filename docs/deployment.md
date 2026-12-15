@@ -231,7 +231,7 @@ The backend pod has `prometheus.io/scrape`, `port` and `path` annotations for `/
 
 ### Helm
 
-There is no Helm chart. Kustomize is built into `kubectl` and `oc` and needs no template language for this small set of manifests. A chart may come if users ask for one (see the ADR).
+CSP Scout does not ship a Helm chart and will not maintain one. Kustomize is built into `kubectl` and `oc` and needs no template language for this small set of manifests (see the ADR).
 
 ## Monitoring and throughput
 

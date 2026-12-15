@@ -1,4 +1,4 @@
-# 0021. Kubernetes and OpenShift via Kustomize, no Helm chart yet
+# 0021. Kubernetes and OpenShift via Kustomize, no Helm chart
 
 - Status: Proposed
 - Date: 2026-12-15
@@ -25,11 +25,11 @@ We will ship plain Kustomize manifests in `deploy/k8s/`: a base with backend, fr
 
 - Positive: CSP Scout runs on Kubernetes and OpenShift with `kubectl apply -k`, with no extra tool. All five images start under an arbitrary UID with a read-only root file system (checked with Podman), and the Kubernetes overlay runs end to end on kind. Visitor addresses stay correct behind an Ingress.
 - Negative: `deploy/k8s/base/envoy-config.yaml` must follow changes to `deploy/envoy/envoy.yaml` by hand. The backend NetworkPolicy also blocks Prometheus until the operator adds it. On Kubernetes the operator must set the Ingress controller's namespace in the Envoy NetworkPolicy, or the site is unreachable. NetworkPolicies only work if the CNI enforces them. Kustomize offers no parameters: users with different needs write their own overlay or patch.
-- Follow-ups: no OpenShift cluster has run the overlay yet; the Podman runs with an arbitrary UID stand in for it. The in-cluster PostgreSQL has no backup job. If users ask for a Helm chart, it can be built from these manifests.
+- Follow-ups: no OpenShift cluster has run the overlay yet; the Podman runs with an arbitrary UID stand in for it. The in-cluster PostgreSQL has no backup job.
 
 ## Alternatives considered
 
-- **Helm chart** – the usual way to package for Kubernetes, but it needs a template language and a values schema to maintain for a small set of manifests. Kustomize is built into `kubectl` and `oc`.
+- **Helm chart** – the usual way to package for Kubernetes, but it needs a template language and a values schema to maintain for a small set of manifests. Kustomize is built into `kubectl` and `oc`. The maintainer decided against Helm in #7: the project will not ship or maintain a chart.
 - **Operator** – too much code to maintain for one stateless backend and two optional dependencies.
 - **Routing in the Ingress instead of Envoy** – one hop fewer, but the routes, the SSE timeouts, the request-path hardening and the response headers would have to be rebuilt for each Ingress controller and the Route. With Envoy in the cluster they stay the same as in Compose.
 - **Fixed UIDs everywhere** – simpler manifests, but `restricted-v2` rejects them, and OpenShift would need a custom SCC.
