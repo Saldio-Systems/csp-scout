@@ -217,7 +217,8 @@ The backend retries both until they answer, so start order does not matter. The 
 Rate limits (`RATE_LIMIT_IP`) and visitor counts use the visitor's IP address. The backend takes it from the last `X-Forwarded-For` entry. That entry is set by the Ingress controller or the OpenShift router, and Envoy passes it on unchanged (`deploy/k8s/base/envoy-config.yaml`). Because of that:
 
 - Expose Envoy only through the Ingress or Route, never as a `LoadBalancer` or `NodePort` Service. Otherwise clients could set the header themselves.
-- The NetworkPolicy lets only Envoy reach the backend. Your CNI must enforce NetworkPolicies.
+- NetworkPolicies let only the Ingress controller or router reach Envoy, and only Envoy reach the backend. Your CNI must enforce NetworkPolicies.
+- In `overlays/kubernetes/networkpolicy.yaml`, set the namespace of your Ingress controller (default `ingress-nginx`). A wrong namespace makes the site unreachable. OpenShift uses the router's standard namespace label, so nothing needs changing there.
 - If a cloud load balancer sits in front of the Ingress controller, configure the controller to see the real client (for example `externalTrafficPolicy: Local` or the PROXY protocol). Otherwise every visitor has the load balancer's address.
 
 ### Scaling
