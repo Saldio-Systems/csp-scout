@@ -10,14 +10,8 @@ on:
       - ".env.example" # images job copies it
       - "deploy/k8s/**"
       - ".github/workflows/ci.yml"
+  # No paths filter: every PR must report the required Codecov statuses (see codecov.yml).
   pull_request:
-    paths:
-      - "backend/**"
-      - "frontend/**"
-      - "compose.yaml" # images job builds it
-      - ".env.example" # images job copies it
-      - "deploy/k8s/**"
-      - ".github/workflows/ci.yml"
 
 permissions:
   contents: read
@@ -69,10 +63,21 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
+          components: llvm-tools-preview
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: backend
-      - run: cargo test --locked -- --include-ignored
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-llvm-cov
+      # The tests run once, instrumented; DB tests included.
+      - run: cargo llvm-cov --locked --lcov --output-path lcov.info -- --include-ignored
+      - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }} # empty on fork PRs: tokenless upload (public repo)
+          files: backend/lcov.info
+          flags: backend
+          disable_search: true
 
   frontend:
     runs-on: ubuntu-latest
@@ -88,6 +93,13 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
       - run: npm run typecheck
+      - run: npm run coverage
+      - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: frontend/coverage/lcov.info
+          flags: frontend
+          disable_search: true
       - run: npm run build
 
   images:

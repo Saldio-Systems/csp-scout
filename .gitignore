@@ -5,6 +5,7 @@
 
 # rust
 backend/target/
+backend/lcov.info
 # local blob store of `cargo run` (BLOB_DIR default)
 backend/data/
 
@@ -14,6 +15,7 @@ frontend/.nuxt/
 frontend/.output/
 frontend/.data/
 frontend/dist
+frontend/coverage/
 scripts/sentry-demo/dist/
 
 # os / editor
