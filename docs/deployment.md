@@ -246,7 +246,7 @@ Reports are written by `INGEST_WRITERS` parallel writers (default 4, one databas
 
 ## Retention
 
-Configurable under *Settings → General*. Defaults: raw data 30 days, hourly rollups 13 months. Minute rollups are kept for 8 days. Deletion runs hourly in small steps under an advisory lock, so several backend instances are fine.
+Configurable under *Settings → General*. Defaults: raw data 30 days, hourly rollups 13 months. Minute rollups are kept for 8 days. A stored CSP policy goes with the raw data once no report has carried it for the raw retention, so the policy history reaches back that far ([ADR 0027](adr/0027-nonce-masked-policies-with-raw-retention.md)). Deletion runs hourly in small steps under an advisory lock, so several backend instances are fine.
 
 ## Backup and restore
 

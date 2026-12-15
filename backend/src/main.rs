@@ -3876,4 +3876,76 @@ mod tests {
             .await
             .unwrap();
     }
+
+    /// #62: reports that differ only in nonce share one stored policy; retention deletes
+    /// policies no report is left for.
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL and Valkey"]
+    async fn nonce_variants_store_one_policy() {
+        let (db, valkey) = deps().await;
+        let (project, key) = new_project(&db).await;
+        let (st, rx) = state(db.clone(), valkey.clone());
+        let blobs = st.blobs.clone();
+        let writer = tokio::spawn(ingest::writer::run(
+            rx,
+            db.clone(),
+            valkey,
+            st.ingest.clone(),
+        ));
+        let addr = spawn(st).await;
+        let mut body: Value =
+            serde_json::from_slice(include_bytes!("../tests/fixtures/chrome-legacy-host.json"))
+                .unwrap();
+        for nonce in ["r4nd0m", "0th3r"] {
+            body["csp-report"]["original-policy"] = json!(format!(
+                "default-src 'self'; script-src 'nonce-{nonce}' 'strict-dynamic'"
+            ));
+            let ctype = ("Content-Type", "application/csp-report");
+            let r = send(
+                addr,
+                "POST",
+                &format!("/r/{key}"),
+                &[ctype],
+                body.to_string().as_bytes(),
+            )
+            .await;
+            assert_eq!(r.status, 204, "{}", r.body);
+        }
+        let sql =
+            "SELECT coalesce(sum(report_count), 0)::bigint FROM policies WHERE project_id = $1";
+        assert_eq!(wait_for(&db, sql, project, 2).await, 2);
+        let rows: Vec<(String, i64)> =
+            sqlx::query_as("SELECT policy, report_count FROM policies WHERE project_id = $1")
+                .bind(project)
+                .fetch_all(&db)
+                .await
+                .unwrap();
+        assert_eq!(
+            rows,
+            [(
+                "default-src 'self'; script-src 'nonce-…' 'strict-dynamic'".to_owned(),
+                2
+            )]
+        );
+
+        // A policy last seen before the raw retention has no reports left: it goes.
+        sqlx::query(
+            "INSERT INTO policies (project_id, hash, policy, first_seen, last_seen, report_count)
+             VALUES ($1, decode('00', 'hex'), 'script-src *', now() - interval '400 days', now() - interval '400 days', 1)",
+        )
+        .bind(project)
+        .execute(&db)
+        .await
+        .unwrap();
+        jobs::retention(&db, &blobs).await.unwrap();
+        let count = "SELECT count(*) FROM policies WHERE project_id = $1";
+        assert_eq!(wait_for(&db, count, project, 1).await, 1);
+
+        writer.abort();
+        sqlx::query("DELETE FROM projects WHERE id = $1")
+            .bind(project)
+            .execute(&db)
+            .await
+            .unwrap();
+    }
 }
