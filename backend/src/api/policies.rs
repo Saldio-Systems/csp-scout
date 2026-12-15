@@ -13,8 +13,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-/// Stored rows read per request, newest first. Policies with a per-response nonce are one row
-/// per page view; they group into one entry below.
+/// Stored rows read per request, newest first. Before #62 masked nonces at ingest, a policy
+/// with a per-response nonce was one row per page view; those rows group into one entry below
+/// until retention deletes them.
 const MAX_ROWS: i64 = 5000;
 const MAX_COVERAGE: i64 = 200;
 

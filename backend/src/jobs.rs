@@ -58,13 +58,15 @@ pub async fn retention(db: &PgPool, blobs: &Blobs) -> Result<(), sqlx::Error> {
     }
     let now = Utc::now();
     let result = async {
-        let raw = delete_batched(
-            &mut conn,
-            "reports",
-            "received_at",
-            now - TimeDelta::days(settings.retention_raw_days),
-        )
-        .await?;
+        let raw_before = now - TimeDelta::days(settings.retention_raw_days);
+        let raw = delete_batched(&mut conn, "reports", "received_at", raw_before).await?;
+        // last_seen is the newest report with this policy: older means no report points to it
+        // any more (#62). Ingest upserts only rows it sees now, so one statement is enough.
+        let policies = sqlx::query("DELETE FROM policies WHERE last_seen < $1")
+            .bind(raw_before)
+            .execute(&mut *conn)
+            .await?
+            .rows_affected();
         let minute = delete_batched(
             &mut conn,
             "rollup_minute",
@@ -108,11 +110,21 @@ pub async fn retention(db: &PgPool, blobs: &Blobs) -> Result<(), sqlx::Error> {
             .await?
             .rows_affected();
         let artifacts = artifacts(&mut conn, blobs, now).await?;
-        if raw + minute + hour + events + logs + session_rollups + sessions + deliveries + artifacts
+        if raw
+            + policies
+            + minute
+            + hour
+            + events
+            + logs
+            + session_rollups
+            + sessions
+            + deliveries
+            + artifacts
             > 0
         {
             tracing::info!(
                 raw,
+                policies,
                 events,
                 logs,
                 session_rollups,

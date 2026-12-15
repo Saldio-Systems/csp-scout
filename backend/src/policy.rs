@@ -29,6 +29,25 @@ pub fn parse(text: &str) -> Vec<Policy> {
         .collect()
 }
 
+/// `text` with every nonce source replaced by `'nonce-…'` and everything else kept byte for
+/// byte, so all responses of a policy store as one row (#62). Tokens split as in [`parse`].
+pub fn mask_nonces(text: &str) -> String {
+    let delim = |c: char| c.is_ascii_whitespace() || c == ';' || c == ',';
+    text.split_inclusive(delim)
+        .map(|piece| {
+            let token = piece.trim_end_matches(delim);
+            if token
+                .get(..7)
+                .is_some_and(|p| p.eq_ignore_ascii_case("'nonce-"))
+            {
+                std::borrow::Cow::Owned(format!("{NONCE}{}", &piece[token.len()..]))
+            } else {
+                piece.into()
+            }
+        })
+        .collect()
+}
+
 /// Keywords, schemes and hosts compare case-insensitively, hash values do not.
 fn source(t: &str) -> String {
     let lower = t.to_ascii_lowercase();
@@ -309,6 +328,26 @@ mod tests {
         let b = canonical(&parse("DEFAULT-SRC 'none';script-src  'nonce-b' 'SELF'"));
         assert_eq!(a, b);
         assert_eq!(a, "default-src 'none'; script-src 'nonce-…' 'self'");
+    }
+
+    #[test]
+    fn mask_nonces_keeps_everything_but_the_nonce_value() {
+        assert_eq!(
+            mask_nonces("script-src 'nonce-r4nd0m' 'SELF';\tstyle-src 'Nonce-x',img-src 'nonce-y'"),
+            "script-src 'nonce-…' 'SELF';\tstyle-src 'nonce-…',img-src 'nonce-…'"
+        );
+        // Without a nonce the text, and so its stored hash, is unchanged.
+        let plain = "Default-Src  'self'; script-src 'sha256-AbC=' https://x.example ;";
+        assert_eq!(mask_nonces(plain), plain);
+        for text in [
+            STRONG,
+            "script-src 'nonce-a';script-src 'nonce-b', x 'nonce-",
+            "ä 'nonce-ö'",
+        ] {
+            let masked = mask_nonces(text);
+            assert_eq!(mask_nonces(&masked), masked, "idempotent");
+            assert_eq!(canonical(&parse(&masked)), canonical(&parse(text)));
+        }
     }
 
     #[test]

@@ -295,7 +295,7 @@ pub fn normalize(
     }
     let fingerprint = enrich::fingerprint(project_id, &parts);
     let policy = (!r.policy.is_empty()).then(|| {
-        let text = truncate(&r.policy, 16 * 1024);
+        let text = truncate(&crate::policy::mask_nonces(&r.policy), 16 * 1024);
         (enrich::sha256(text.as_bytes()), text)
     });
     let non_empty = |s: &str, max: usize| (!s.trim().is_empty()).then(|| truncate(s, max));
@@ -638,6 +638,20 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn nonce_variants_share_one_policy() {
+        let policy = |nonce: &str| {
+            let body = format!(
+                r#"{{"csp-report":{{"document-uri":"https://a.example/","effective-directive":"script-src","blocked-uri":"inline","original-policy":"script-src 'nonce-{nonce}' 'self'"}}}}"#
+            );
+            run(body.as_bytes())[0].policy.clone().unwrap()
+        };
+        let a = policy("r4nd0m");
+        assert_eq!(a, policy("0th3r"));
+        assert_eq!(a.1, "script-src 'nonce-…' 'self'");
+        assert_eq!(a.0, enrich::sha256(a.1.as_bytes()));
     }
 
     #[test]
