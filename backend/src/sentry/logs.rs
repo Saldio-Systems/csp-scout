@@ -148,12 +148,12 @@ fn never(key: &str) -> bool {
 /// error events; URLs lose their query string unless `KEEP_QUERY_STRINGS` is set.
 fn attributes(project_id: i64, raw: &Value, ctx: &Ctx) -> Map<String, Value> {
     let clean = |s: String| {
-        let lower = s
-            .trim_start()
-            .get(..8)
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        if lower.starts_with("https://") || lower.starts_with("http://") {
+        // Bytes, not `str` slices: a slice ending inside a multibyte char would hide the URL.
+        let t = s.trim_start().as_bytes();
+        let url = [&b"http://"[..], b"https://"]
+            .iter()
+            .any(|p| t.get(..p.len()).is_some_and(|h| h.eq_ignore_ascii_case(p)));
+        if url {
             clean_or_cut(s.trim(), ctx.strip_query)
         } else {
             s
@@ -170,18 +170,20 @@ fn attributes(project_id: i64, raw: &Value, ctx: &Ctx) -> Map<String, Value> {
             Value::Object(typed) if typed.contains_key("value") => &typed["value"],
             v => v,
         };
+        // Only scalars and arrays of scalars: nested keys would bypass the checks above.
         let value = match v {
             Value::Array(items) => {
                 let items: Vec<Value> = items
                     .iter()
-                    .map(|i| match i {
-                        Value::String(s) => Value::String(clean(s.clone())),
-                        i => i.clone(),
+                    .filter_map(|i| match i {
+                        Value::String(s) => Some(Value::String(clean(s.clone()))),
+                        Value::Array(_) | Value::Object(_) => None,
+                        i => Some(i.clone()),
                     })
                     .collect();
                 Some(truncate(&Value::Array(items).to_string(), MAX_VALUE))
             }
-            Value::Object(_) => Some(truncate(&v.to_string(), MAX_VALUE)),
+            Value::Object(_) => None,
             v => text(v, MAX_VALUE).map(clean),
         };
         let Some(value) = value else { continue };
@@ -532,5 +534,24 @@ mod tests {
         let l = normalize(1, &raw, &ctx(true)).unwrap();
         assert_eq!(l.attributes["User.Email"], "anna@example.com");
         assert!(!l.attributes.to_string().contains("hunter2"));
+    }
+
+    #[test]
+    fn nested_objects_and_multibyte_urls_cannot_slip_past() {
+        let raw = json!({"body": "x", "attributes": {
+            // Byte 8 falls inside `é`: the prefix check must still see a URL.
+            "next": "http://é.example.com/?token=s3cret",
+            "short": "http://",
+            "nested": {"password": "hunter2", "client.ip": "203.0.113.9"},
+            "list": {"value": [{"token": "t0k3n"}, ["s3cret"], "ok", 1], "type": "array"}
+        }});
+        let l = normalize(1, &raw, &ctx(true)).unwrap();
+        let stored = l.attributes.to_string();
+        for secret in ["s3cret", "hunter2", "203.0.113.9", "t0k3n"] {
+            assert!(!stored.contains(secret), "{secret} in {stored}");
+        }
+        assert_eq!(l.attributes["next"], "http://xn--9ca.example.com/");
+        assert!(l.attributes.get("nested").is_none(), "objects are dropped");
+        assert_eq!(l.attributes["list"], "[\"ok\",1]");
     }
 }
