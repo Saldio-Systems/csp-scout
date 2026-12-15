@@ -23,16 +23,17 @@ An ADR records one architecture decision: the context that forced it, what we de
 | [0007](0007-forward-only-embedded-sql-migrations.md) | Forward-only SQL migrations embedded in the binary | Accepted |
 | [0008](0008-hand-written-frontend-api-types.md) | Hand-written frontend API types instead of a generated client | Accepted |
 | [0009](0009-own-i18n-composable.md) | Own small i18n helper instead of @nuxtjs/i18n | Accepted |
-| [0010](0010-alerting-integrations-rules-and-outbox.md) | Alerting: integrations, alert rules and a transactional outbox | Proposed |
+| [0010](0010-alerting-integrations-rules-and-outbox.md) | Alerting: integrations, alert rules and a transactional outbox | Accepted |
 | [0011](0011-sentry-envelope-ingest-in-the-same-binary.md) | Sentry envelope ingest in the same binary, with per-family queues | Accepted |
 | [0012](0012-blob-storage-via-object-store.md) | Store large binaries through `object_store`, on a local directory or S3 | Accepted |
 | [0013](0013-unified-issue-model-and-lifecycle.md) | One issue model for CSP and Sentry, error events in their own table | Accepted |
 | [0014](0014-project-scoped-upload-tokens.md) | Project-scoped API tokens for sentry-cli uploads | Accepted |
 | [0015](0015-per-project-privacy-levels.md) | Per-project privacy levels for Sentry data | Accepted |
 | [0016](0016-error-grouping-v1.md) | Error grouping v1 after Sentry's stack-trace rules, versioned per issue | Accepted |
-| [0017](0017-logs-spans-and-sessions-in-postgresql.md) | Logs, spans and sessions in PostgreSQL | Proposed |
+| [0017](0017-logs-spans-and-sessions-in-postgresql.md) | Logs, spans and sessions in PostgreSQL | Accepted |
 | [0018](0018-stable-user-id-hmac-for-sentry-events.md) | Stable HMAC for Sentry `user.id`, with its own secret | Accepted |
-| [0019](0019-release-pipeline-and-supply-chain.md) | Draft releases from a release branch, static binaries and attested images on GHCR | Proposed |
+| [0019](0019-release-pipeline-and-supply-chain.md) | Draft releases from a release branch, static binaries and attested images on GHCR | Accepted |
 | [0020](0020-postgresql-18-only.md) | Support PostgreSQL 18 only | Accepted |
-| [0021](0021-kubernetes-and-openshift-via-kustomize.md) | Kubernetes and OpenShift via Kustomize, no Helm chart for now | Proposed |
+| [0021](0021-kubernetes-and-openshift-via-kustomize.md) | Kubernetes and OpenShift via Kustomize, no Helm chart for now | Accepted |
 | [0022](0022-test-coverage-with-codecov.md) | Test coverage on Codecov, gated so it never decreases | Accepted |
+| [0023](0023-existing-tests-change-only-with-approval.md) | Existing tests change only with a stated reason and a maintainer's approval | Accepted |

@@ -1,0 +1,31 @@
+name: Test guard
+
+# Existing tests change only with a reason and a maintainer's approval (ADR 0023).
+# pull_request_target: workflow and guard come from the base branch, so a pull request cannot switch
+# them off. The pull request is fetched as git data only; none of its code is run.
+# Own workflow, so setting or removing the label re-runs only this check.
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+jobs:
+  existing-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the guard diffs against the merge base
+          persist-credentials: false
+      - name: Fetch the pull request head (data only)
+        env:
+          PR: ${{ github.event.pull_request.number }}
+        run: git fetch --no-tags origin "refs/pull/$PR/head:pr-head"
+      - run: python3 scripts/test-guard.py --self-test
+      - name: Existing tests unchanged, or approved with the label test-change-approved
+        if: ${{ !contains(github.event.pull_request.labels.*.name, 'test-change-approved') }}
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/test-guard.py "$BASE" pr-head

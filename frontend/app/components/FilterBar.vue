@@ -49,7 +49,8 @@ const fieldItems = computed(() => {
   if (props.only) return [{ id: 'fields', items }]
   return [
     { id: 'fields', items },
-    { id: 'tags', label: t('filter.tags'), items: [{ label: tag ? t('filter.tag', { tag }) : t('filter.tagHint'), value: tag ? `tag.${tag}` : '', disabled: !tag }] },
+    // The search term is the tag key itself; Fuse would hide the item it builds ("tag.team" vs "Tag “team”").
+    { id: 'tags', label: t('filter.tags'), ignoreFilter: true, items: [{ label: tag ? t('filter.tag', { tag }) : t('filter.tagHint'), value: tag ? `tag.${tag}` : '', disabled: !tag }] },
   ]
 })
 

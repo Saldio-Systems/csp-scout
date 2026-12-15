@@ -14,6 +14,17 @@
   session configuration, cookie middleware) MUST follow
   `.agents/skills/cookie-security/SKILL.md`. Read it before writing the code.
 
+## Existing tests
+
+- Never change, delete or skip an existing test to make new code pass
+  ([ADR 0023](docs/adr/0023-existing-tests-change-only-with-approval.md)).
+  A failing test is fixed in the code. Adding new tests is always fine.
+- If you believe an existing test is wrong, stop and tell the user: which
+  test, the reason, and a concrete example (input, old expectation, correct
+  result, why). Change it only after the user agrees, and list it in the pull
+  request under "Changes to existing tests".
+- Never set the label `test-change-approved`; only a maintainer does.
+
 ## Architecture decisions
 
 - Decisions are recorded as ADRs in `docs/adr/` (index in

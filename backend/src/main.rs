@@ -2183,6 +2183,68 @@ mod tests {
                 .iter()
                 .any(|x| x["id"] == view && x["favorite"] == true)
         );
+        // Only the owner (or an admin) changes a view; names are checked.
+        let vpath = format!("/api/views/{view}");
+        let rename = |name: &str| json!({ "name": name });
+        assert_eq!(
+            api(addr, "PATCH", &vpath, &viewer_c, rename("Mine now"))
+                .await
+                .status,
+            403
+        );
+        assert_eq!(
+            api(addr, "PATCH", &vpath, &fresh_c, rename("  "))
+                .await
+                .status,
+            400
+        );
+        assert_eq!(
+            api(addr, "PATCH", &vpath, &fresh_c, rename("Skimmer 2"))
+                .await
+                .status,
+            204
+        );
+        assert_eq!(
+            api(
+                addr,
+                "DELETE",
+                &format!("{vpath}/favorite"),
+                &viewer_c,
+                Value::Null
+            )
+            .await
+            .status,
+            204
+        );
+        let views = api(addr, "GET", "/api/views", &viewer_c, Value::Null)
+            .await
+            .json();
+        let listed = views
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["id"] == view)
+            .unwrap();
+        assert_eq!(listed["name"], "Skimmer 2");
+        assert_eq!(listed["favorite"], false);
+        assert_eq!(
+            api(addr, "DELETE", &vpath, &viewer_c, Value::Null)
+                .await
+                .status,
+            403
+        );
+        assert_eq!(
+            api(addr, "DELETE", &vpath, &fresh_c, Value::Null)
+                .await
+                .status,
+            204
+        );
+        assert_eq!(
+            api(addr, "DELETE", &vpath, &fresh_c, Value::Null)
+                .await
+                .status,
+            404
+        );
 
         // --- admin
         let settings = api(addr, "PUT", "/api/settings", &admin_c, json!({ "retention_raw_days": 30, "retention_hourly_days": 395, "noise_hosts": ["*.ads.example"] })).await;

@@ -46,7 +46,7 @@ just test-db     # backend integration tests (start them with `just dev-deps`)
 just coverage    # coverage report as on CI (needs `cargo install cargo-llvm-cov`)
 ```
 
-Frontend tests live in `frontend/test/` (Vitest with `@nuxt/test-utils`).
+Frontend tests live in `frontend/test/` (Vitest with `@nuxt/test-utils`). Components and pages are mounted with `mountInApp` from `frontend/test/mount.ts`, and the API is faked with `stubApi`; `test/filterbar.test.ts` and `test/issue-*.test.ts` show the pattern.
 
 CI measures coverage for the backend and the frontend and sends it to [Codecov](https://codecov.io/gh/Saldio-Systems/csp-scout). Codecov comments on the pull request, and these checks must pass before it can be merged:
 
@@ -56,9 +56,18 @@ CI measures coverage for the backend and the frontend and sends it to [Codecov](
 | `codecov/project/frontend` | Frontend coverage must not decrease (0.5 % tolerance). |
 | `codecov/patch/backend` | At least 80 % of the backend lines you add or change are covered. |
 
-`codecov/patch/frontend` (80 %) is shown for information only, because the Vue pages have no component tests yet. The reasons for these rules are in [ADR 0022](docs/adr/0022-test-coverage-with-codecov.md).
+`codecov/patch/frontend` (80 %) is shown for information only, because most Vue pages have no component tests yet. The reasons for these rules are in [ADR 0022](docs/adr/0022-test-coverage-with-codecov.md).
 
 **Test coverage must not decrease.** If a check fails, add tests until it passes.
+
+**Existing tests are fixed.** If your change makes an existing test fail, fix the code, not the test. Changing, deleting or skipping an existing test needs a good reason and a maintainer's approval ([ADR 0023](docs/adr/0023-existing-tests-change-only-with-approval.md)):
+
+1. In the pull request, fill in the section *Changes to existing tests*: which test, the reason, and a concrete example. Valid reasons are a deliberate behaviour change (link the issue or ADR), a test that is itself wrong (for example it depends on the clock), or a renamed function where only the call changes, not the assertion.
+2. A maintainer reads it and sets the label `test-change-approved`.
+
+Example: *"The `views` test expects 403 when a viewer opens someone else's private view. Issue #61 decided to answer 404 so the API does not reveal that the view exists. Input: `GET /api/views/7` as viewer; old expectation 403, new 404."* Not a reason: "the test fails after my change" or "the assertion was too strict".
+
+The CI check `Test guard / existing-tests` enforces this. Adding new tests never needs approval.
 
 ## 6. Open the pull request
 

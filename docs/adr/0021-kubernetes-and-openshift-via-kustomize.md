@@ -1,6 +1,6 @@
 # 0021. Kubernetes and OpenShift via Kustomize, no Helm chart for now
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-15
 
 ## Context
