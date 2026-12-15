@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>CSP Scout policy demo</title>
+    <link rel="stylesheet" href="/style.css">
+  </head>
+  <body>
+    <h1>CSP Scout policy demo</h1>
+    <p>Every element on this page breaks a policy. Watch the reports arrive in CSP Scout.</p>
+
+    <h2>Image <small>CSP img-src</small></h2>
+    <img src="https://picsum.photos/seed/cspscout/320/160" alt="Picture from an external host" width="320" height="160">
+
+    <h2>Button <small>Permissions-Policy geolocation</small></h2>
+    <button id="locate" type="button">Where am I?</button>
+
+    <h2>Message <small>CSP connect-src, Trusted Types (report-only), Sentry error</small></h2>
+    <form id="message">
+      <label>Text <input name="text" value="&lt;img src=x onerror=alert(1)&gt;" size="40"></label>
+      <button type="submit">Send</button>
+    </form>
+
+    <p id="out" role="status"></p>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

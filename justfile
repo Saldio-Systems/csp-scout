@@ -30,6 +30,14 @@ dev-backend $PGHOST="127.0.0.1" $PGUSER=env("POSTGRES_USER", "cspscout") $PGPASS
 dev-frontend:
     npm run dev
 
+# Demo page that breaks its policies, next to the app (http://localhost:5181), see scripts/policy-demo
+[working-directory: 'scripts/policy-demo']
+demo:
+    npm install
+    npm run build
+    npm run upload
+    npm run preview
+
 test: test-backend test-frontend
 
 # Unit tests; integration tests are in test-db

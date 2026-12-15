@@ -1,0 +1,4 @@
+body { font: 16px/1.5 system-ui, sans-serif; max-width: 40rem; margin: 2rem auto; padding: 0 1rem; }
+small { font-weight: normal; color: #666; }
+img { display: block; background: #eee; }
+#out { min-height: 1.5em; padding: .5rem; border-left: 3px solid #999; }

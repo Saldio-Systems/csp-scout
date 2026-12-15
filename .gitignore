@@ -17,6 +17,7 @@ frontend/.data/
 frontend/dist
 frontend/coverage/
 scripts/sentry-demo/dist/
+scripts/policy-demo/dist/
 
 # os / editor
 .DS_Store
