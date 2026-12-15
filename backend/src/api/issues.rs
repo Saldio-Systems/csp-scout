@@ -5,17 +5,21 @@
 use super::{ApiError, ApiResult, audit};
 use crate::AppState;
 use crate::auth::{Auth, Role};
+use crate::sentry::feedback::screenshot_key;
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, TimeDelta, Utc};
+use object_store::ObjectStoreExt;
+use object_store::path::Path as BlobPath;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use sqlx::{Postgres, QueryBuilder, Row};
 use std::collections::{BTreeMap, HashMap};
 
 const STATUSES: &[&str] = &["new", "investigating", "resolved", "archived", "regressed"];
-const REPORT_TYPES: &[&str] = &["csp", "error"];
+const REPORT_TYPES: &[&str] = &["csp", "error", "feedback"];
 const LEVELS: &[&str] = &["fatal", "error", "warning", "info", "debug"];
 const PRIORITIES: &[&str] = &["high", "medium", "low"];
 
@@ -24,7 +28,7 @@ pub struct ListReq {
     project: i64,
     #[serde(default)]
     status: Vec<String>,
-    /// csp or error; all types when missing.
+    /// csp, error or feedback; all types when missing.
     #[serde(default)]
     report_type: Option<String>,
     #[serde(default)]
@@ -93,7 +97,7 @@ const COLUMNS: &str = "id, project_id, report_type, title, culprit, level, platf
     first_seen, last_seen, report_count, resolved_at, resolved_next_release, resolved_in_release,
     regressed_at, archived_at, archived_until, archived_until_count, first_release, last_release";
 
-/// Distinct visitors (CSP, HyperLogLog in Valkey) or distinct users (errors, `user.id` HMAC).
+/// Distinct visitors (CSP, HyperLogLog in Valkey) or distinct users (Sentry events, `user.id` HMAC).
 async fn reporter_counts(s: &AppState, rows: &[(i64, bool)]) -> ApiResult<HashMap<i64, i64>> {
     let csp: Vec<i64> = rows.iter().filter(|r| !r.1).map(|r| r.0).collect();
     let errors: Vec<i64> = rows.iter().filter(|r| r.1).map(|r| r.0).collect();
@@ -140,7 +144,7 @@ async fn reporter_counts(s: &AppState, rows: &[(i64, bool)]) -> ApiResult<HashMa
 async fn with_reporters(s: &AppState, rows: &mut [IssueRow]) -> ApiResult<()> {
     let keys: Vec<(i64, bool)> = rows
         .iter()
-        .map(|i| (i.id, i.report_type == "error"))
+        .map(|i| (i.id, i.report_type != "csp"))
         .collect();
     let counts = reporter_counts(s, &keys).await?;
     for row in rows {
@@ -259,11 +263,9 @@ pub async fn detail(
     .await?
     .ok_or_else(ApiError::not_found)?;
     with_reporters(&s, std::slice::from_mut(&mut issue)).await?;
-    let table = if issue.report_type == "error" {
-        "events"
-    } else {
-        "reports"
-    };
+    // Error and feedback issues have Sentry events, CSP issues have reports.
+    let sentry = issue.report_type != "csp";
+    let table = if sentry { "events" } else { "reports" };
 
     // Hourly history of the last 14 days (or since first seen).
     let since = issue.first_seen.max(Utc::now() - TimeDelta::days(14));
@@ -282,6 +284,22 @@ pub async fn detail(
     .bind(id)
     .fetch_optional(&s.db)
     .await?;
+    // Feedback: the issue of the error it was sent about, when that event is still kept.
+    let associated: Option<i64> = match latest_event
+        .as_ref()
+        .and_then(|e| e["feedback"]["associated_event_id"].as_str())
+    {
+        Some(event_id) => {
+            sqlx::query_scalar(
+                "SELECT issue_id FROM events WHERE project_id = $1 AND event_id = $2 LIMIT 1",
+            )
+            .bind(issue.project_id)
+            .bind(event_id)
+            .fetch_optional(&s.db)
+            .await?
+        }
+        None => None,
+    };
     let top = |col: &'static str| {
         let db = s.db.clone();
         async move {
@@ -294,8 +312,7 @@ pub async fn detail(
             .await
         }
     };
-    let error = issue.report_type == "error";
-    let (pages, browsers, envs, releases) = if error {
+    let (pages, browsers, envs, releases) = if sentry {
         Default::default()
     } else {
         tokio::try_join!(
@@ -305,12 +322,12 @@ pub async fn detail(
             top("release")
         )?
     };
-    let tags = if error {
+    let tags = if sentry {
         tag_distribution(&s, id).await?
     } else {
         vec![]
     };
-    let samples: Vec<Value> = if error {
+    let samples: Vec<Value> = if sentry {
         vec![]
     } else {
         sqlx::query(
@@ -354,7 +371,54 @@ pub async fn detail(
         "history": history.into_iter().map(|(t, n)| json!({ "t": t, "count": n })).collect::<Vec<_>>(),
         "pages": pairs(pages), "browsers": pairs(browsers), "envs": pairs(envs), "releases": pairs(releases),
         "samples": samples, "comments": comments, "latest_event": latest_event, "tags": tags,
+        "associated_issue_id": associated,
     })))
+}
+
+/// A feedback's screenshot (ADR 0024) with the type sniffed at ingest. Never rendered as anything
+/// but an image: `nosniff`, and a sandbox CSP should a browser open it as a document.
+pub async fn screenshot(
+    State(s): State<AppState>,
+    _auth: Auth,
+    Path(id): Path<i64>,
+) -> ApiResult<Response> {
+    let row: Option<(i64, String, Option<String>)> = sqlx::query_as(
+        "SELECT project_id, event_id, data->'feedback'->'screenshot'->>'content_type' FROM events
+         WHERE issue_id = $1 ORDER BY received_at DESC, id DESC LIMIT 1",
+    )
+    .bind(id)
+    .fetch_optional(&s.db)
+    .await?;
+    let (project, event_id, content_type) = row.ok_or_else(ApiError::not_found)?;
+    let content_type = ["image/png", "image/jpeg", "image/webp"]
+        .into_iter()
+        .find(|t| content_type.as_deref() == Some(*t))
+        .ok_or_else(ApiError::not_found)?;
+    let key = BlobPath::from(screenshot_key(project, &event_id));
+    let bytes = match s.blobs.get(&key).await {
+        Ok(b) => b.bytes().await,
+        Err(e) => Err(e),
+    }
+    .map_err(|e| {
+        tracing::warn!(error = %e, "feedback screenshot not readable");
+        ApiError::not_found()
+    })?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, content_type),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "default-src 'none'; sandbox",
+            ),
+            (
+                header::CONTENT_DISPOSITION,
+                "inline; filename=\"screenshot\"",
+            ),
+        ],
+        bytes,
+    )
+        .into_response())
 }
 
 /// The newest events this distribution counts; older ones only add weight, not new values.

@@ -14,6 +14,8 @@ interface Detail {
   comments: { id: number; body: string; created_at: string; author: string | null }[]
   latest_event: StoredEvent | null
   tags: TagCount[]
+  /** Feedback: the issue of the error it was sent about, while that event is kept. */
+  associated_issue_id: number | null
 }
 
 const route = useRoute()
@@ -39,6 +41,8 @@ useHead(() => ({ title: `${d.value?.issue.title || 'Issue'} · CSPScout` }))
 const i = computed(() => d.value?.issue)
 const title = computed(() => i.value?.title ?? '')
 const isError = computed(() => i.value?.report_type === 'error')
+const isFeedback = computed(() => i.value?.report_type === 'feedback')
+const fb = computed(() => (isFeedback.value ? d.value?.latest_event?.feedback : undefined))
 
 async function change(body: Record<string, unknown>, done: string) {
   try {
@@ -195,7 +199,7 @@ const lists = computed(() => d.value ? [
         />
         <div class="grid grid-cols-2 gap-3 md:grid-cols-4">
           <KpiCard :label="t('issues.count')" icon="i-lucide-activity" :value="i!.report_count" />
-          <KpiCard :label="t('issues.visitors')" icon="i-lucide-users" :value="i!.reporters" :hint="isError ? t('issue.usersHint') : t('issue.visitorsHint')" />
+          <KpiCard :label="t('issues.visitors')" icon="i-lucide-users" :value="i!.reporters" :hint="i!.report_type === 'csp' ? t('issue.visitorsHint') : t('issue.usersHint')" />
           <div class="rounded-lg border border-default p-4"><p class="text-sm text-muted">{{ t('issues.firstSeen') }}</p><p class="mt-1 font-medium">{{ dateTime(i!.first_seen) }}</p></div>
           <div class="rounded-lg border border-default p-4"><p class="text-sm text-muted">{{ t('issues.lastSeen') }}</p><p class="mt-1 font-medium">{{ ago(i!.last_seen) }}</p></div>
         </div>
@@ -222,6 +226,36 @@ const lists = computed(() => d.value ? [
           <LogsAround v-if="ev && traceId" :project="i!.project_id" :trace-id="traceId" :at="ev.timestamp ?? picked?.received_at ?? i!.last_seen" />
         </template>
 
+        <template v-else-if="isFeedback">
+          <Panel :title="t('issue.feedback')" :empty="!fb">
+            <template v-if="fb">
+              <p class="whitespace-pre-wrap break-words text-sm">{{ fb.message }}</p>
+              <dl class="mt-4 grid gap-x-6 gap-y-2 text-sm sm:grid-cols-[9rem_1fr]">
+                <template v-if="fb.name || fb.contact_email">
+                  <dt class="text-muted">{{ t('issue.feedbackFrom') }}</dt>
+                  <dd>{{ fb.name }}<a v-if="fb.contact_email" :href="`mailto:${fb.contact_email}`" class="ml-2 text-primary hover:underline">{{ fb.contact_email }}</a></dd>
+                </template>
+                <template v-if="fb.url"><dt class="text-muted">{{ t('issue.feedbackPage') }}</dt><dd class="mono break-all">{{ fb.url }}</dd></template>
+                <template v-if="fb.source"><dt class="text-muted">{{ t('issue.feedbackSource') }}</dt><dd>{{ fb.source }}</dd></template>
+                <template v-if="fb.associated_event_id">
+                  <dt class="text-muted">{{ t('issue.feedbackError') }}</dt>
+                  <dd>
+                    <ULink v-if="d.associated_issue_id" :to="link(`/issues/${d.associated_issue_id}`)" class="text-primary hover:underline">{{ t('issue.feedbackErrorLink') }}</ULink>
+                    <span v-else class="mono text-muted">{{ t('issue.feedbackErrorGone', { id: fb.associated_event_id }) }}</span>
+                  </dd>
+                </template>
+                <template v-if="fb.replay_id"><dt class="text-muted">{{ t('issue.feedbackReplay') }}</dt><dd class="mono">{{ fb.replay_id }}</dd></template>
+              </dl>
+            </template>
+          </Panel>
+          <Panel v-if="fb?.screenshot" :title="t('issue.screenshot')">
+            <a :href="`/api/issues/${id}/screenshot`" target="_blank" rel="noopener" class="inline-block">
+              <img :src="`/api/issues/${id}/screenshot`" :alt="t('issue.screenshotAlt')" loading="lazy" class="max-h-[32rem] max-w-full rounded border border-default">
+            </a>
+          </Panel>
+          <Panel v-if="ev" :title="t('issue.context')"><ContextsPanel :event="ev" /></Panel>
+        </template>
+
         <section v-else class="rounded-lg border border-default p-4">
           <dl class="grid gap-x-6 gap-y-2 text-sm sm:grid-cols-[9rem_1fr]">
             <dt class="text-muted">{{ t('field.directive') }}</dt><dd class="mono">{{ i!.directive }}</dd>
@@ -232,12 +266,12 @@ const lists = computed(() => d.value ? [
           </dl>
         </section>
 
-        <Panel :title="t('issue.history')" :empty="!d.history.length">
-          <template v-if="!isError" #actions><UButton :label="t('issue.allReports')" icon="i-lucide-list-filter" size="xs" color="neutral" variant="ghost" @click="showReports" /></template>
+        <Panel v-if="!isFeedback" :title="t('issue.history')" :empty="!d.history.length">
+          <template v-if="i!.report_type === 'csp'" #actions><UButton :label="t('issue.allReports')" icon="i-lucide-list-filter" size="xs" color="neutral" variant="ghost" @click="showReports" /></template>
           <ChartBase :option="history" height="160px" :label="t('issue.historyLabel')" />
         </Panel>
 
-        <div v-if="!isError" class="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+        <div v-if="i!.report_type === 'csp'" class="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
           <Panel v-for="l in lists" :key="l.title" :title="l.title" :empty="!l.rows.length" empty-text="–">
             <ul class="space-y-1 text-sm">
               <li v-for="r in l.rows" :key="r.value" class="flex gap-2">
@@ -248,7 +282,7 @@ const lists = computed(() => d.value ? [
           </Panel>
         </div>
 
-        <Panel v-if="!isError" :title="t('issue.latestReports')" :empty="!d.samples.length">
+        <Panel v-if="i!.report_type === 'csp'" :title="t('issue.latestReports')" :empty="!d.samples.length">
           <ul class="divide-y divide-default">
             <li v-for="s in d.samples" :key="s.id">
               <button type="button" class="flex w-full flex-wrap items-baseline gap-x-3 gap-y-1 py-2 text-left text-sm hover:bg-elevated" @click="openId = s.id">

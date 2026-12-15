@@ -1,0 +1,3 @@
+{"sent_at":"2026-12-15T12:51:39.771Z","sdk":{"name":"sentry.javascript.browser","version":"11.27.0"}}
+{"type":"session"}
+{"sid":"d4a037009473470b9f2867db6425f44e","init":true,"started":"2026-12-15T12:51:39.771Z","timestamp":"2026-12-15T12:51:39.771Z","status":"ok","errors":0,"did":"u-2","attrs":{"release":"demo@1.0.0","environment":"test","ip_address":"{{auto}}","user_agent":"Node.js/26"}}

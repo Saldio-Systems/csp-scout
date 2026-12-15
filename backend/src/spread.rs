@@ -124,6 +124,69 @@ pub async fn issue_reporters(valkey: &ConnectionManager, ids: &[i64]) -> Option<
     }
 }
 
+/// Adds members to the sketch `what` of a project at time `t`, at every level. Best effort, as
+/// `record`: the rows are stored, only the estimates miss this batch.
+pub async fn add(
+    valkey: &ConnectionManager,
+    items: impl IntoIterator<Item = (i64, String, i64, Vec<u8>)>,
+) {
+    let mut sets: HashMap<(String, i64), HashSet<Vec<u8>>> = HashMap::new();
+    for (project, what, t, member) in items {
+        for (step, ttl) in LEVELS {
+            let k = key(project, &what, step, t - t.rem_euclid(step));
+            sets.entry((k, ttl)).or_default().insert(member.clone());
+        }
+    }
+    if sets.is_empty() {
+        return;
+    }
+    let mut pipe = redis::pipe();
+    for ((k, ttl), members) in sets {
+        let members: Vec<Vec<u8>> = members.into_iter().collect();
+        pipe.cmd("PFADD").arg(&k).arg(members).ignore();
+        pipe.expire(&k, ttl).ignore();
+    }
+    let mut conn = valkey.clone();
+    let res = tokio::time::timeout(TIMEOUT, pipe.query_async::<()>(&mut conn)).await;
+    if !matches!(res, Ok(Ok(()))) {
+        tracing::warn!("estimate update to valkey failed");
+    }
+}
+
+/// For each group of sketch names: the distinct members of their union in [from, to).
+/// None when Valkey does not answer.
+pub async fn count_groups(
+    valkey: &ConnectionManager,
+    project: i64,
+    groups: &[Vec<String>],
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+) -> Option<Vec<i64>> {
+    let (f, t, now) = (from.timestamp(), to.timestamp(), Utc::now().timestamp());
+    let mut pipe = redis::pipe();
+    for whats in groups {
+        let keys: Vec<String> = whats
+            .iter()
+            .flat_map(|w| range_keys(project, w, f, t, now))
+            .collect();
+        // PFCOUNT needs a key; a missing one counts as empty.
+        let keys = if keys.is_empty() {
+            vec![key(project, "none", 0, 0)]
+        } else {
+            keys
+        };
+        pipe.cmd("PFCOUNT").arg(keys);
+    }
+    let mut conn = valkey.clone();
+    match tokio::time::timeout(TIMEOUT, pipe.query_async::<Vec<i64>>(&mut conn)).await {
+        Ok(Ok(v)) => Some(v),
+        _ => {
+            tracing::warn!("estimate read from valkey failed");
+            None
+        }
+    }
+}
+
 /// After a merge: the target's visitor sketch takes in the merged issues' sketches. Best effort.
 pub async fn merge_issues(valkey: &ConnectionManager, target: i64, sources: &[i64]) {
     let to = issue_key(target);

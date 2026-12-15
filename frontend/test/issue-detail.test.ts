@@ -70,6 +70,33 @@ describe('issue page', () => {
     expect(api.calls.some((c) => c.path === '/api/issues/5/events')).toBe(true)
   })
 
+  it('shows a feedback with its screenshot and the error it was sent about', async () => {
+    const feedback = {
+      message: 'The pay button does nothing.\nI tried twice.', url: 'https://shop.example.com/checkout', source: 'widget',
+      associated_event_id: '233654131f9c4b04a71da67920d3b2db', screenshot: { content_type: 'image/png', size: 70 },
+    }
+    await open(issue({ report_type: 'feedback', title: 'The pay button does nothing.', level: 'info' }), {
+      latest_event: { feedback }, associated_issue_id: 8,
+    })
+    expect(text()).toContain('I tried twice.')
+    expect(text()).toContain('https://shop.example.com/checkout')
+    expect(byText('a', t('issue.feedbackErrorLink')).getAttribute('href')).toContain('/issues/8')
+    const img = document.querySelector<HTMLImageElement>(`img[alt="${t('issue.screenshotAlt')}"]`)!
+    expect(img.getAttribute('src')).toBe('/api/issues/5/screenshot')
+    // No name or e-mail stored (strict): no "From" row; no CSP lists, no history chart.
+    expect(text()).not.toContain(t('issue.feedbackFrom'))
+    expect(text()).not.toContain(t('issue.latestReports'))
+    expect(text()).not.toContain(t('issue.history'))
+    unmountAll()
+    await open(issue({ report_type: 'feedback' }), {
+      latest_event: { feedback: { ...feedback, screenshot: undefined, name: 'Anna', contact_email: 'anna@example.com' } },
+      associated_issue_id: null,
+    })
+    expect(byText('a', 'anna@example.com').getAttribute('href')).toBe('mailto:anna@example.com')
+    expect(text()).toContain(t('issue.feedbackErrorGone', { id: feedback.associated_event_id }))
+    expect(document.querySelector(`img[alt="${t('issue.screenshotAlt')}"]`)).toBeNull()
+  })
+
   it('shows a load error', async () => {
     api = stubApi({ '/api/issues/5': () => new Response('{}', { status: 503 }) })
     vi.stubGlobal('fetch', api.fetch)

@@ -34,6 +34,7 @@ const level = ref<Level | 'all'>('all')
 const onlyMine = ref(false)
 const typeItems = [
   { label: t('issues.allTypes'), value: 'all' }, { label: t('reportType.csp'), value: 'csp' }, { label: t('reportType.error'), value: 'error' },
+  { label: t('reportType.feedback'), value: 'feedback' },
 ]
 const levelItems = [{ label: t('issues.allLevels'), value: 'all' }, ...Object.entries(LEVEL).map(([value, l]) => ({ label: l.label, value }))]
 const PAGE = 50
@@ -155,7 +156,7 @@ const columns = computed<TableColumn<Issue>[]>(() => [
         <USelect v-model="reportType" :items="typeItems" class="w-36" :aria-label="t('issues.type')" />
         <USelect v-model="level" :items="levelItems" class="w-36" :aria-label="t('issues.level')" />
         <USwitch v-model="onlyMine" :label="t('issues.assignedToMe')" size="sm" />
-        <USwitch v-model="hideNoise" :label="t('issues.hideExtensions')" :disabled="reportType === 'error'" size="sm" />
+        <USwitch v-model="hideNoise" :label="t('issues.hideExtensions')" :disabled="reportType !== 'all' && reportType !== 'csp'" size="sm" />
         <div v-if="selected.size" class="ml-auto flex items-center gap-2">
           <span class="text-sm text-muted">{{ t('filter.selected', { n: selected.size }) }}</span>
           <UDropdownMenu :items="bulkItems">

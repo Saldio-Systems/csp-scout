@@ -48,7 +48,7 @@ export interface ReportDetail extends ReportRow {
 }
 
 export type IssueStatus = 'new' | 'investigating' | 'resolved' | 'archived' | 'regressed'
-export type ReportType = 'csp' | 'error'
+export type ReportType = 'csp' | 'error' | 'feedback'
 export type Level = 'fatal' | 'error' | 'warning' | 'info' | 'debug'
 export type Priority = 'high' | 'medium' | 'low'
 export interface Issue {
@@ -59,7 +59,7 @@ export interface Issue {
   resolved_at: string | null; resolved_next_release: boolean; resolved_in_release: string | null
   regressed_at: string | null; archived_at: string | null; archived_until: string | null
   archived_until_count: number | null; first_release: string; last_release: string
-  /** CSP: distinct visitors (daily hash); errors: distinct users (hashed user.id). */
+  /** CSP: distinct visitors (daily hash); errors and feedback: distinct users (hashed user.id). */
   reporters: number
 }
 /** Live stream payload for `issue.new` / `issue.regressed`. */
@@ -119,6 +119,11 @@ export interface StoredEvent {
   request?: { url?: string; method?: string; query_string?: string }
   user?: Record<string, string>
   sdk?: { name?: string; version?: string }
+  /** User feedback (#20); name and contact_email only under the privacy level `identified`. */
+  feedback?: {
+    message: string; url?: string; source?: string; associated_event_id?: string; replay_id?: string
+    name?: string; contact_email?: string; screenshot?: { content_type: string; size: number }
+  }
 }
 export interface EventRow {
   id: number; event_id: string; received_at: string; level: Level; release: string; environment: string
@@ -135,4 +140,17 @@ export interface LogRow {
 }
 export interface LogHistogram {
   step: number; buckets: string[]; series: { name: LogLevel; data: number[] }[]; total: number[]; source: 'rollups' | 'logs'
+}
+
+/** Release health of one release in a range (#20). Rates are 0–1; null when there is nothing to divide by. */
+export interface ReleaseHealth {
+  release: string; first_seen: string | null; last_seen: string | null; sessions: number; crashes: number; abnormal: number
+  crash_free_sessions: number | null
+  /** null when the user estimates (Valkey) are unavailable. */
+  users: number | null; crashed_users: number | null; crash_free_users: number | null
+  adoption: number | null; errors: number
+}
+export interface ReleasesResponse {
+  items: ReleaseHealth[]; environments: string[]
+  totals: { sessions: number; crashes: number; crash_free_sessions: number | null; users: number | null; crash_free_users: number | null }
 }

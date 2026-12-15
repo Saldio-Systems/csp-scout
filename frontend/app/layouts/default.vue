@@ -48,6 +48,7 @@ const nav = computed<NavigationMenuItem[]>(() => [
   { label: t('nav.explorer'), icon: 'i-lucide-list-filter', to: link('/explorer') },
   { label: t('nav.issues'), icon: 'i-lucide-shield-alert', to: link('/issues') },
   { label: t('nav.logs'), icon: 'i-lucide-logs', to: link('/logs') },
+  { label: t('nav.releases'), icon: 'i-lucide-package', to: link('/releases') },
 ])
 const settingsNav = computed<NavigationMenuItem[]>(() => [
   { label: t('nav.settings'), icon: 'i-lucide-settings', to: link('/settings/projects'), active: useRoute().path.startsWith('/settings') },
@@ -88,7 +89,7 @@ const groups = computed<CommandPaletteGroup[]>(() => [
     label: t('nav.openIssues'),
     items: recentIssues.value.map((i) => ({
       label: i.title, suffix: i.culprit,
-      icon: i.report_type === 'error' ? 'i-lucide-bug' : 'i-lucide-shield-alert', to: link(`/issues/${i.id}`),
+      icon: ISSUE_ICON[i.report_type], to: link(`/issues/${i.id}`),
     })),
   },
 ])
