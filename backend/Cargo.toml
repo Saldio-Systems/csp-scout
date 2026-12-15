@@ -26,7 +26,7 @@ sha2 = "0.11"
 sourcemap = "9.3.2"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-native-roots", "postgres", "migrate", "macros", "json", "chrono"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net", "io-util", "time"] }
-tower-http = { version = "0.6", features = ["decompression-gzip", "decompression-deflate", "decompression-br", "decompression-zstd", "cors"] }
+tower-http = { version = "0.7", features = ["decompression-gzip", "decompression-deflate", "decompression-br", "decompression-zstd", "cors"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 url = "2.5"
