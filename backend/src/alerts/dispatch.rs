@@ -118,7 +118,11 @@ where
     list.push_unseparated(")");
 }
 
+/// Minutes an email integration collects alerts before it sends them as one digest; 0 = off.
+const DIGEST: &str = "COALESCE((i.config->>'digest_minutes')::int, 0)";
+
 /// A pending delivery to every enabled target of the rule that is allowed for its project.
+/// Targets with a digest get the message added to their open digest instead.
 async fn enqueue(
     conn: &mut PgConnection,
     rule_id: i64,
@@ -126,16 +130,65 @@ async fn enqueue(
     kind: &str,
     msg: &Message,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query(
+    const TARGETS: &str = "FROM alert_rule_targets t JOIN integrations i ON i.id = t.integration_id
+         WHERE t.rule_id = $1 AND i.enabled AND (i.project_ids = '{}' OR $2 = ANY(i.project_ids))";
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "INSERT INTO alert_deliveries (rule_id, integration_id, kind, message)
-         SELECT t.rule_id, i.id, $2, $3
-         FROM alert_rule_targets t JOIN integrations i ON i.id = t.integration_id
-         WHERE t.rule_id = $1 AND i.enabled AND (i.project_ids = '{}' OR $4 = ANY(i.project_ids))",
-    )
+         SELECT t.rule_id, i.id, $3, $4 {TARGETS} AND {DIGEST} = 0"
+    )))
     .bind(rule_id)
+    .bind(project_id)
     .bind(kind)
     .bind(serde_json::to_value(msg).expect("message serialises"))
+    .execute(&mut *conn)
+    .await?;
+    let digests: Vec<(i64, i32)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT i.id, {DIGEST} {TARGETS} AND {DIGEST} > 0"
+    )))
+    .bind(rule_id)
     .bind(project_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    for (integration, minutes) in digests {
+        add_to_digest(conn, integration, minutes, msg).await?;
+    }
+    Ok(())
+}
+
+/// The open digest is the one not yet attempted; only this dispatcher writes it (advisory lock).
+/// The first alert opens it and sets when it is sent.
+async fn add_to_digest(
+    conn: &mut PgConnection,
+    integration: i64,
+    minutes: i32,
+    msg: &Message,
+) -> Result<(), sqlx::Error> {
+    let open: Option<(i64, Value)> = sqlx::query_as(
+        "SELECT id, message FROM alert_deliveries
+         WHERE integration_id = $1 AND kind = 'digest' AND status = 'pending' AND attempts = 0
+         ORDER BY id DESC LIMIT 1",
+    )
+    .bind(integration)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let (id, mut digest) = match open {
+        Some((id, m)) => (Some(id), serde_json::from_value(m).unwrap_or_default()),
+        None => (None, Message::default()),
+    };
+    super::add_to_digest(&mut digest, msg.clone());
+    let digest = serde_json::to_value(&digest).expect("message serialises");
+    match id {
+        Some(id) => sqlx::query("UPDATE alert_deliveries SET message = $2 WHERE id = $1")
+            .bind(id)
+            .bind(digest),
+        None => sqlx::query(
+            "INSERT INTO alert_deliveries (integration_id, kind, message, next_attempt_at)
+             VALUES ($1, 'digest', $2, now() + make_interval(mins => $3))",
+        )
+        .bind(integration)
+        .bind(digest)
+        .bind(minutes),
+    }
     .execute(conn)
     .await?;
     Ok(())
@@ -522,8 +575,7 @@ async fn deliver_due(db: &PgPool, cfg: &Config) -> Result<(), sqlx::Error> {
     let results: Vec<(Job, Outcome)> = futures_util::stream::iter(jobs)
         .map(|j| async move {
             let id = format!("msg_{}", j.id);
-            let outcome =
-                send::deliver(&cfg.http, &j.kind, &j.config, &j.secrets, &j.msg, &id).await;
+            let outcome = send::deliver(cfg, &j.kind, &j.config, &j.secrets, &j.msg, &id).await;
             (j, outcome)
         })
         .buffer_unordered(PARALLEL)

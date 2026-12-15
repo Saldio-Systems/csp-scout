@@ -1,4 +1,4 @@
-//! Alerting (ADR 0010): integrations (ntfy, webhook) as targets, alert rules per project,
+//! Alerting (ADR 0010, 0026): integrations (ntfy, webhook, email) as targets, alert rules per project,
 //! an outbox filled by the ingest writer and one dispatcher that matches, bundles and sends.
 //!
 //! Messages carry only project, trigger, directive, blocked kind, hosts and counts (ADR 0006):
@@ -6,6 +6,7 @@
 
 pub mod crypto;
 pub mod dispatch;
+pub mod email;
 pub mod send;
 
 use base64::Engine;
@@ -15,6 +16,8 @@ use std::time::Duration;
 
 /// Items listed in one message; the rest is counted.
 pub const MAX_ITEMS: usize = 10;
+/// Messages listed in one digest; later ones are only counted.
+pub const MAX_PARTS: usize = 50;
 
 pub const TRIGGERS: &[&str] = &[
     "issue.new",
@@ -33,6 +36,8 @@ pub struct Config {
     pub http: reqwest::Client,
     /// Sent messages per integration and hour (`ALERT_MAX_PER_HOUR`).
     pub max_per_hour: i64,
+    /// `SMTP_*`; without it, email integrations cannot be created or used.
+    pub smtp: Option<email::Smtp>,
 }
 
 impl Config {
@@ -62,7 +67,9 @@ impl Config {
                 "SECRETS_KEY not set: integrations with a token or signing secret are disabled"
             );
         }
-        Config::new(key, public_url, max_per_hour)
+        let mut cfg = Config::new(key, public_url, max_per_hour);
+        cfg.smtp = email::Smtp::from_env(var);
+        cfg
     }
 
     pub fn new(key: Option<[u8; 32]>, public_url: Option<String>, max_per_hour: i64) -> Config {
@@ -71,6 +78,7 @@ impl Config {
             public_url,
             http: client(),
             max_per_hour,
+            smtp: None,
         }
     }
 
@@ -178,9 +186,12 @@ pub struct Message {
     pub rule: Option<RuleRef>,
     #[serde(default)]
     pub items: Vec<Item>,
-    /// Matching items, including those not listed.
+    /// Matching items, including those not listed; in a digest, the alerts collected.
     #[serde(default)]
     pub total: i64,
+    /// Digest only (email): the collected messages, at most `MAX_PARTS`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<Message>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -320,6 +331,7 @@ pub fn event_message(ctx: &Ctx, trigger: &str, mut items: Vec<Item>) -> Message 
         rule: Some(ctx.rule.clone()),
         items,
         total,
+        parts: vec![],
     }
 }
 
@@ -352,6 +364,26 @@ pub fn state_message(
         rule: Some(ctx.rule.clone()),
         items: vec![],
         total: 0,
+        parts: vec![],
+    }
+}
+
+/// Adds a message to an email digest. The digest takes the highest severity of its parts.
+pub fn add_to_digest(digest: &mut Message, part: Message) {
+    let rank = |s: &str| SEVERITIES.iter().position(|x| *x == s);
+    if rank(&part.severity) > rank(&digest.severity) {
+        digest.severity = part.severity.clone();
+    }
+    digest.trigger = "digest".into();
+    digest.state = "digest".into();
+    digest.total += 1;
+    digest.title = if digest.total == 1 {
+        part.title.clone()
+    } else {
+        format!("CSP Scout: {} alerts", digest.total)
+    };
+    if digest.parts.len() < MAX_PARTS {
+        digest.parts.push(part);
     }
 }
 
@@ -534,6 +566,28 @@ mod tests {
         ] {
             assert!(!json.contains(forbidden), "{forbidden} in {json}");
         }
+    }
+
+    #[test]
+    fn digest_collects_counts_and_keeps_the_highest_severity() {
+        let mut d = Message::default();
+        let part = |sev: &str| Message {
+            title: format!("[Shop] {sev}"),
+            severity: sev.into(),
+            ..Message::default()
+        };
+        add_to_digest(&mut d, part("warning"));
+        assert_eq!(d.title, "[Shop] warning", "one alert keeps its own title");
+        add_to_digest(&mut d, part("critical"));
+        add_to_digest(&mut d, part("info"));
+        assert_eq!(d.title, "CSP Scout: 3 alerts");
+        assert_eq!((d.trigger.as_str(), d.state.as_str()), ("digest", "digest"));
+        assert_eq!(d.severity, "critical");
+        for _ in 0..MAX_PARTS {
+            add_to_digest(&mut d, part("info"));
+        }
+        assert_eq!(d.parts.len(), MAX_PARTS);
+        assert_eq!(d.total, 3 + MAX_PARTS as i64);
     }
 
     #[test]

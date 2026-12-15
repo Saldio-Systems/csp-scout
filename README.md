@@ -203,7 +203,7 @@ CSP Scout sends a message when something matters. An admin adds **integrations**
 | Threshold | more than N reports match the filter within W minutes; one message when it starts, one when it ends |
 | Volume anomaly | an hour has far more reports than the same hour on the previous 7 days; checked once per hour |
 
-Events found in the same 10 s are bundled into one message per rule and integration, and each integration sends at most `ALERT_MAX_PER_HOUR` (default 30) messages per hour. Messages contain the project, directive, blocked kind, hosts and counts, never paths, URLs, samples or query strings. With `PUBLIC_URL` set, they link back to the issue or explorer. Failed deliveries are retried after 30 s, 2, 10 and 30 minutes and 1 hour; the delivery log of each rule and integration shows what was sent.
+Events found in the same 10 s are bundled into one message per rule and integration (email integrations can collect longer, see *Email* below), and each integration sends at most `ALERT_MAX_PER_HOUR` (default 30) messages per hour. Messages contain the project, directive, blocked kind, hosts and counts, never paths, URLs, samples or query strings. With `PUBLIC_URL` set, they link back to the issue or explorer. Failed deliveries are retried after 30 s, 2, 10 and 30 minutes and 1 hour; the delivery log of each rule and integration shows what was sent.
 
 Setup:
 
@@ -225,6 +225,19 @@ def verify(secret, headers, body):
 ```
 
 `webhook-id` stays the same on retries, so receivers can drop duplicates. An optional auth header (e.g. `Authorization: Bearer …`) is sent as well. Integration targets are not restricted: an admin can point them at internal addresses (see [ADR 0010](docs/adr/0010-alerting-integrations-rules-and-outbox.md)).
+
+**Email:** plain-text mails through the SMTP server in the environment, to 1–20 addresses per integration. All recipients are in `To` and see each other; anyone who no longer wants the mails asks an admin to remove the address (the footer of every mail says so). With a **digest** of N minutes (5 to 1440), the first alert starts the window and everything that follows within it goes out as one mail. Set up the server in `.env`, then add an *Email* integration and click *Send test*:
+
+```sh
+SMTP_HOST=smtp.example.org
+SMTP_PORT=587                  # default: 587 for starttls, 465 for tls, 25 for none
+SMTP_TLS=starttls              # starttls, tls (implicit TLS) or none (local relay only)
+SMTP_USERNAME=cspscout         # optional, together with SMTP_PASSWORD
+SMTP_PASSWORD=...
+SMTP_FROM=CSP Scout <cspscout@example.org>
+```
+
+A permanent SMTP error (5xx, e.g. an unknown recipient) fails the delivery at once; everything else is retried like other deliveries. In development, `just dev-deps` starts [Mailpit](https://mailpit.axllent.org/) and `just dev-backend` sends to it; the inbox is at http://127.0.0.1:8025. See [ADR 0026](docs/adr/0026-email-alerts-via-smtp-from-the-environment.md).
 
 ## Sender metadata
 

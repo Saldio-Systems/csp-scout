@@ -74,6 +74,11 @@ PGDATABASE=cspscout
 VALKEY_URL=redis://127.0.0.1:6379
 SECRETS_KEY=...          # openssl rand -base64 32
 PUBLIC_URL=https://cspscout.example.org
+# Optional, for email alerts:
+# SMTP_HOST=smtp.example.org
+# SMTP_USERNAME=cspscout
+# SMTP_PASSWORD=...
+# SMTP_FROM=CSP Scout <cspscout@example.org>
 ```
 
 `/etc/systemd/system/cspscout.service`:
@@ -182,7 +187,7 @@ Every container runs as non-root with a read-only root file system, no capabilit
      --from-literal=ROOT_PASSWORD='choose-one-or-leave-out'
    ```
 
-   Optional keys in the same Secret: `S3_BUCKET` and `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_DEFAULT_REGION`, `AWS_ENDPOINT`.
+   Optional keys in the same Secret: `S3_BUCKET` and `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_DEFAULT_REGION`, `AWS_ENDPOINT`, and `SMTP_PASSWORD` for email alerts (the other `SMTP_*` settings go into your overlay, see below).
 3. Apply:
 
    ```sh

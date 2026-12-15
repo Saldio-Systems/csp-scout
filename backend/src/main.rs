@@ -2994,6 +2994,182 @@ mod tests {
         writer.abort();
     }
 
+    /// An SMTP server that accepts every mail and records each session (commands and data).
+    async fn mock_smtp() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use tokio::io::AsyncBufReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+        let log = seen.clone();
+        tokio::spawn(async move {
+            loop {
+                let (s, _) = listener.accept().await.unwrap();
+                let (r, mut w) = s.into_split();
+                let mut lines = tokio::io::BufReader::new(r).lines();
+                w.write_all(b"220 mock ESMTP\r\n").await.unwrap();
+                let (mut session, mut data) = (String::new(), false);
+                while let Ok(Some(line)) = lines.next_line().await {
+                    session.push_str(&line);
+                    session.push('\n');
+                    let verb = line.get(..4).unwrap_or_default().to_ascii_uppercase();
+                    let answer: &[u8] = match (data, verb.as_str()) {
+                        (true, _) if line == "." => {
+                            data = false;
+                            b"250 queued\r\n"
+                        }
+                        (true, _) => continue,
+                        (_, "DATA") => {
+                            data = true;
+                            b"354 go ahead\r\n"
+                        }
+                        (_, "QUIT") => b"221 bye\r\n",
+                        _ => b"250 ok\r\n",
+                    };
+                    let _ = w.write_all(answer).await;
+                }
+                // Unfold header lines, so a subject reads as one line.
+                log.lock().unwrap().push(session.replace("\n ", " "));
+            }
+        });
+        (port, seen)
+    }
+
+    /// An email integration with a digest: the test mail goes out at once, rule alerts wait for
+    /// the digest window and then go out as one mail.
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL and Valkey"]
+    async fn email_alerts_end_to_end() {
+        let (db, valkey) = deps().await;
+        let (project, key) = new_project(&db).await;
+        let (mut st, rx) = state(db.clone(), valkey.clone());
+        let (port, smtp) = mock_smtp().await;
+        let mut cfg = alerts::Config::new(None, Some("https://scout.test".into()), 30);
+        cfg.smtp = Some(
+            alerts::email::Smtp::new(
+                "127.0.0.1",
+                "none",
+                Some(port),
+                None,
+                "CSP Scout <scout@example.org>".parse().unwrap(),
+            )
+            .unwrap(),
+        );
+        st.alerts = Arc::new(cfg);
+        let cfg = st.alerts.clone();
+        let writer = tokio::spawn(ingest::writer::run(
+            rx,
+            db.clone(),
+            valkey,
+            st.ingest.clone(),
+        ));
+        let addr = spawn(st).await;
+        let (admin, pw) = new_user(&db, "admin", false).await;
+        let admin = login(addr, &admin, &pw).await.cookie();
+        let (analyst, pw) = new_user(&db, "analyst", false).await;
+        let analyst = login(addr, &analyst, &pw).await.cookie();
+
+        let tag = ingest::random_token(8);
+        let r = api(
+            addr,
+            "POST",
+            "/api/integrations",
+            &admin,
+            json!({ "name": format!("mail-{tag}"), "kind": "email",
+                    "config": { "to": ["ops@example.org"], "digest_minutes": 5 },
+                    "project_ids": [project] }),
+        )
+        .await;
+        assert_eq!(r.status, 200, "{}", r.body);
+        let mail_id = r.json()["id"].as_i64().unwrap();
+        assert!(r.json()["signing_secret"].is_null());
+
+        let r = api(
+            addr,
+            "POST",
+            &format!("/api/integrations/{mail_id}/test"),
+            &admin,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(r.json()["ok"], true, "{}", r.body);
+        assert_eq!(r.json()["http_status"], 250, "SMTP reply code");
+        {
+            let seen = smtp.lock().unwrap();
+            assert_eq!(seen.len(), 1);
+            assert!(seen[0].contains("RCPT TO:<ops@example.org>"), "{}", seen[0]);
+            assert!(
+                seen[0].contains("Subject: CSP Scout test notification"),
+                "{}",
+                seen[0]
+            );
+        }
+
+        let r = api(
+            addr,
+            "POST",
+            "/api/alerts",
+            &analyst,
+            json!({ "project_id": project, "name": "r-email", "trigger": "issue.new",
+                    "severity": "warning", "targets": [mail_id] }),
+        )
+        .await;
+        assert_eq!(r.status, 200, "{}", r.body);
+
+        let host_fixture = include_bytes!("../tests/fixtures/chrome-legacy-host.json");
+        let path = format!("/r/{key}");
+        assert_eq!(
+            send(addr, "POST", &path, &[], host_fixture).await.status,
+            204
+        );
+        wait_for(
+            &db,
+            "SELECT count(*) FROM alert_events WHERE project_id = $1 AND kind = 'issue.new'",
+            project,
+            1,
+        )
+        .await;
+        alerts::dispatch::run_once(&db, &cfg, chrono::Utc::now())
+            .await
+            .unwrap();
+        let digest = "SELECT count(*) FROM alert_deliveries
+                      WHERE integration_id = $1 AND kind = 'digest' AND status = 'pending'";
+        assert_eq!(scalar(&db, digest, mail_id).await, 1, "collected, not sent");
+        assert_eq!(smtp.lock().unwrap().len(), 1);
+
+        // The digest window ends.
+        sqlx::query(
+            "UPDATE alert_deliveries SET next_attempt_at = now() - interval '1 second'
+             WHERE integration_id = $1",
+        )
+        .bind(mail_id)
+        .execute(&db)
+        .await
+        .unwrap();
+        alerts::dispatch::run_once(&db, &cfg, chrono::Utc::now())
+            .await
+            .unwrap();
+        let sent = "SELECT count(*) FROM alert_deliveries
+                    WHERE integration_id = $1 AND kind = 'digest' AND status = 'sent'";
+        assert_eq!(scalar(&db, sent, mail_id).await, 1);
+        {
+            let seen = smtp.lock().unwrap();
+            assert_eq!(seen.len(), 2);
+            let mail = &seen[1];
+            assert!(mail.contains("Subject: [IT] New issue:"), "{mail}");
+            assert!(mail.contains("Rule: r-email"), "{mail}");
+            assert!(mail.contains("https://scout.test/issues/"), "{mail}");
+            for leak in ["checkout", "s3cret", "skimmer.js", "coupon"] {
+                assert!(!mail.contains(leak), "{leak} leaked: {mail}");
+            }
+        }
+        sqlx::query("DELETE FROM integrations WHERE id = $1")
+            .bind(mail_id)
+            .execute(&db)
+            .await
+            .unwrap();
+        writer.abort();
+    }
+
     #[tokio::test]
     #[ignore = "needs PostgreSQL"]
     async fn migrations_are_idempotent_and_constraints_hold() {

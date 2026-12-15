@@ -38,8 +38,9 @@ watch(open, async (o) => {
           </div>
           <p class="text-xs text-muted">
             {{ d.rule ?? '–' }} → {{ d.integration }} · {{ t('deliveries.attempts', { n: d.attempts }) }}
-            <template v-if="d.http_status"> · HTTP {{ d.http_status }}</template>
+            <template v-if="d.http_status"> · {{ t('deliveries.code', { code: d.http_status }) }}</template>
             <template v-if="d.status === 'pending' && d.attempts"> · {{ t('deliveries.nextAttempt', { ago: ago(d.next_attempt_at) }) }}</template>
+            <template v-else-if="d.status === 'pending' && d.kind === 'digest'"> · {{ t('deliveries.sends', { ago: ago(d.next_attempt_at) }) }}</template>
           </p>
           <p v-if="d.error" class="mono text-xs break-all text-error">{{ d.error }}</p>
         </li>

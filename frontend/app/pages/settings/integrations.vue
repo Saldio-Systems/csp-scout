@@ -20,7 +20,7 @@ onMounted(load)
 const blank = () => ({
   id: 0, name: '', kind: 'ntfy' as IntegrationKind, enabled: true, project_ids: [] as number[], has_secret: false,
   server: 'https://ntfy.sh', topic: '', tags: [] as string[], auth: 'none', username: '', token: '', password: '',
-  url: '', auth_header: '', header_value: '',
+  url: '', auth_header: '', header_value: '', to: [] as string[], digest_minutes: 0,
 })
 const form = reactive(blank())
 const formOpen = ref(false)
@@ -29,7 +29,9 @@ const confirmDelete = ref<Integration | null>(null)
 const logOf = ref<Integration | null>(null)
 const logOpen = computed({ get: () => !!logOf.value, set: (o) => { if (!o) logOf.value = null } })
 
-const KINDS = [{ label: 'ntfy', value: 'ntfy' }, { label: 'Webhook', value: 'webhook' }]
+// Icon names stay in .vue files: the icon bundle scan does not read .ts files.
+const ICONS = { ntfy: 'i-lucide-bell', webhook: 'i-lucide-webhook', email: 'i-lucide-mail' }
+const KINDS = [{ label: 'ntfy', value: 'ntfy' }, { label: 'Webhook', value: 'webhook' }, { label: t('integrations.email'), value: 'email' }]
 const AUTHS = [
   { label: t('integrations.authNone'), value: 'none' },
   { label: t('integrations.authToken'), value: 'token' },
@@ -48,7 +50,7 @@ function openEdit(i: Integration) {
   Object.assign(form, blank(), {
     id: i.id, name: i.name, kind: i.kind, enabled: i.enabled, project_ids: [...i.project_ids], has_secret: i.has_secret,
     server: c.server ?? '', topic: c.topic ?? '', tags: c.tags ?? [], auth: c.auth ?? 'none', username: c.username ?? '',
-    url: c.url ?? '', auth_header: c.auth_header ?? '',
+    url: c.url ?? '', auth_header: c.auth_header ?? '', to: c.to ?? [], digest_minutes: Number(c.digest_minutes ?? 0),
   })
   formOpen.value = true
 }
@@ -69,9 +71,11 @@ async function act(fn: () => Promise<unknown>, ok?: string) {
 }
 
 function body() {
-  const config = form.kind === 'ntfy'
-    ? { server: form.server, topic: form.topic, tags: form.tags, auth: form.auth, username: form.username }
-    : { url: form.url, auth_header: form.auth_header }
+  const config = {
+    ntfy: { server: form.server, topic: form.topic, tags: form.tags, auth: form.auth, username: form.username },
+    webhook: { url: form.url, auth_header: form.auth_header },
+    email: { to: form.to, digest_minutes: form.digest_minutes },
+  }[form.kind]
   // Empty secret fields keep the stored value; secrets the config no longer uses are dropped by the server.
   const secrets = Object.fromEntries(
     Object.entries({ token: form.token, password: form.password, header_value: form.header_value }).filter(([, v]) => v),
@@ -125,7 +129,11 @@ function health(i: Integration) {
   return { color: 'neutral' as const, label: t('integrations.healthNever') }
 }
 
-const canSave = computed(() => !!form.name.trim() && (form.kind === 'ntfy' ? !!form.server && !!form.topic : !!form.url))
+const canSave = computed(() => !!form.name.trim() && { ntfy: !!form.server && !!form.topic, webhook: !!form.url, email: form.to.length > 0 }[form.kind])
+const target = (i: Integration) => {
+  const c = i.config as Record<string, string & string[]> | null
+  return { ntfy: `${c?.server}/${c?.topic}`, webhook: c?.url, email: c?.to?.join(', ') }[i.kind]
+}
 </script>
 
 <template>
@@ -156,11 +164,11 @@ const canSave = computed(() => !!form.name.trim() && (form.kind === 'ntfy' ? !!f
 
     <UCard v-for="i in items" :key="i.id" :class="!i.enabled && 'opacity-70'">
       <div class="flex flex-wrap items-center gap-3">
-        <UIcon :name="i.kind === 'ntfy' ? 'i-lucide-bell' : 'i-lucide-webhook'" class="size-5 text-muted" />
+        <UIcon :name="ICONS[i.kind]" class="size-5 text-muted" />
         <div class="min-w-0 flex-1">
           <p class="font-semibold">{{ i.name }}</p>
           <p class="truncate text-xs text-muted">
-            <span class="mono">{{ i.kind === 'ntfy' ? `${i.config?.server}/${i.config?.topic}` : i.config?.url }}</span>
+            <span class="mono">{{ target(i) }}</span>
             · {{ projectNames(i.project_ids) }}
           </p>
         </div>
@@ -209,7 +217,7 @@ const canSave = computed(() => !!form.name.trim() && (form.kind === 'ntfy' ? !!f
             </div>
           </template>
 
-          <template v-else>
+          <template v-else-if="form.kind === 'webhook'">
             <UFormField :label="t('integrations.url')" required>
               <UInput v-model="form.url" type="url" class="mono w-full" placeholder="https://hooks.example.com/csp" />
             </UFormField>
@@ -222,6 +230,15 @@ const canSave = computed(() => !!form.name.trim() && (form.kind === 'ntfy' ? !!f
               </UFormField>
             </div>
             <UButton v-if="form.id" :label="t('integrations.rotate')" icon="i-lucide-refresh-cw" color="neutral" variant="outline" size="sm" :loading="busy" @click="rotate" />
+          </template>
+
+          <template v-else>
+            <UFormField :label="t('integrations.recipients')" :help="t('integrations.recipientsHelp')" required>
+              <UInputTags v-model="form.to" :max="20" add-on-blur add-on-paste class="mono w-full" placeholder="ops@example.org" />
+            </UFormField>
+            <UFormField :label="t('integrations.digest')" :help="t('integrations.digestHelp')">
+              <UInputNumber v-model="form.digest_minutes" :min="0" :max="1440" class="w-40" />
+            </UFormField>
           </template>
 
           <UFormField :label="t('integrations.projects')" :help="t('integrations.projectsHelp')">
