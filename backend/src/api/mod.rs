@@ -4,6 +4,7 @@ pub mod admin;
 pub mod alerts;
 pub mod issues;
 pub mod logs;
+pub mod policies;
 pub mod query;
 pub mod releases;
 pub mod tokens;
@@ -124,6 +125,12 @@ pub fn routes() -> axum::Router<AppState> {
         .route(
             "/api/settings",
             get(admin::get_settings).put(admin::put_settings),
+        )
+        .route("/api/projects/{id}/policies", get(policies::list))
+        .route("/api/projects/{id}/policies/diff", get(policies::diff))
+        .route(
+            "/api/projects/{id}/policies/coverage",
+            get(policies::coverage),
         )
         .route("/api/audit", get(admin::list_audit))
         .route("/api/tokens", get(tokens::list).post(tokens::create))

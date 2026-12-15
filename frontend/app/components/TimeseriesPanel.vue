@@ -2,7 +2,8 @@
 import type { EChartsOption } from 'echarts'
 import type { TimeSeries } from '~/utils/types'
 
-const props = withDefaults(defineProps<{ title?: string; groupBy?: string | null; height?: string; compact?: boolean }>(), {
+/** `markers`: vertical lines at these times, e.g. where a new policy was first seen. */
+const props = withDefaults(defineProps<{ title?: string; groupBy?: string | null; height?: string; compact?: boolean; markers?: { t: string; label: string }[] }>(), {
   title: t('timeseries.title'), groupBy: 'directive', height: '280px',
 })
 const { body, setRange, addCond } = useScope()
@@ -53,6 +54,16 @@ const option = computed<EChartsOption>(() => {
           symbol: 'pin', symbolSize: 34, itemStyle: { color: '#f43f5e' }, label: { formatter: '!', fontWeight: 'bold' },
           data: d.anomalies.map((a) => ({ coord: [new Date(a.t).getTime() + 1800_000, a.value], value: a.value, name: t('timeseries.expected', { n: Math.round(a.baseline) }) })),
           tooltip: { formatter: (p: any) => `${t('timeseries.anomalyTooltip', { n: num(p.value) })}<br>${p.name}` },
+        },
+      },
+      {
+        name: 'markers',
+        type: 'line' as const,
+        data: [],
+        markLine: {
+          symbol: 'none', silent: false, lineStyle: { color: '#6366f1', type: 'dashed' }, label: { show: false },
+          data: (props.markers ?? []).map((m) => ({ xAxis: new Date(m.t).getTime(), name: m.label })),
+          tooltip: { formatter: (p: any) => `${p.name}<br>${fmt(p.value)}` },
         },
       },
     ],

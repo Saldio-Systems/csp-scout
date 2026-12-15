@@ -1,14 +1,24 @@
 <script setup lang="ts">
-import type { Kpi, TimeSeries } from '~/utils/types'
+import type { Kpi, PoliciesResponse, TimeSeries } from '~/utils/types'
 
 useHead({ title: `${t('nav.dashboard')} · CSPScout` })
-const { body, state } = useScope()
+const { body, state, window } = useScope()
 const filtered = computed(() => state.value.conds.length > 0)
 const link = useScopedLink()
 const series = ref<{ data?: TimeSeries }>()
 const { data: kpis, error, loading } = usePanel(() => api<{ current: Kpi; previous: Kpi }>('/api/query/kpis', { body: body.value }))
 const cur = computed(() => kpis.value?.current)
 const prev = computed(() => kpis.value?.previous)
+// Once per project, not per live tick: a site with per-response nonces has many stored policies.
+const policies = ref<PoliciesResponse>()
+watch(() => state.value.project, async (p) => {
+  policies.value = undefined
+  const r = p ? await api<PoliciesResponse>(`/api/projects/${p}/policies`).catch(() => undefined) : undefined
+  if (state.value.project === p) policies.value = r // drop a late answer for another project
+}, { immediate: true })
+const markers = computed(() => (policies.value?.items ?? [])
+  .filter((p) => { const ms = Date.parse(p.first_seen); return ms >= Date.parse(window.value.from) && ms < Date.parse(window.value.to) })
+  .map((p) => ({ t: p.first_seen, label: t('policies.marker') })))
 // Empty project: no report at all in the range, noise included, and nothing in the previous range.
 const empty = computed(() => cur.value && prev.value && !cur.value.total_with_noise && !prev.value.total_with_noise)
 </script>
@@ -43,7 +53,7 @@ const empty = computed(() => cur.value && prev.value && !cur.value.total_with_no
           <KpiCard :label="t('nav.issues')" icon="i-lucide-shield-alert" :value="cur?.issues" :previous="prev?.issues" bad-when-up :loading="loading" :hint="t('dashboard.issuesHint')" :to="link('/issues')" />
         </div>
 
-        <TimeseriesPanel ref="series" />
+        <TimeseriesPanel ref="series" :markers="markers" />
 
         <div class="grid gap-4 xl:grid-cols-3">
           <TopList class="xl:col-span-2" :title="t('dashboard.blockedHosts')" field="blocked_host" mono skip-empty :hint="t('dashboard.topBlockedHint')" :limit="10" />

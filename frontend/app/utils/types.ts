@@ -154,3 +154,18 @@ export interface ReleasesResponse {
   items: ReleaseHealth[]; environments: string[]
   totals: { sessions: number; crashes: number; crash_free_sessions: number | null; users: number | null; crash_free_users: number | null }
 }
+
+/** #12: stored CSP policies with lint findings, history diffs and report-only coverage. */
+export type FindingSeverity = 'high' | 'medium' | 'low' | 'info'
+export interface PolicyFinding { severity: FindingSeverity; rule: string; directive: string; source?: string }
+export interface PolicyEntry {
+  /** Hash (hex) of the newest stored variant. */
+  id: string; policy: string; first_seen: string; last_seen: string; report_count: number
+  /** Stored variants that differ only in nonce, order or case. */
+  variants: number
+  findings: PolicyFinding[]
+}
+export interface PoliciesResponse { items: PolicyEntry[]; truncated: boolean }
+export interface PolicyChange { directive: string; status: 'added' | 'removed' | 'changed'; added: string[]; removed: string[] }
+export interface CoverageRow { host: string; path: string; enforce: number; report: number }
+export interface CoverageResponse { items: CoverageRow[]; truncated: boolean }

@@ -27,3 +27,21 @@ _Avoid_: batch, summary
 **Recipient**:
 An email address an admin entered on an email integration. Not tied to a user account.
 _Avoid_: subscriber, user (for the address)
+
+## Policies
+
+**Policy**:
+One distinct Content-Security-Policy that reports of a project carried. Policies that differ only in nonce, directive order or case are the same policy.
+_Avoid_: header, rule (for the policy), CSP (for one policy)
+
+**Finding**:
+A weakness of a policy, with a severity (high, medium, low, info). A header with several policies has a finding only when every policy in it has that weakness.
+_Avoid_: issue (an issue groups reports), violation, warning
+
+**Policy history**:
+The policies of a project ordered by when each was first seen.
+_Avoid_: versions, changelog
+
+**Report-only coverage**:
+Which pages send their CSP reports in report-only mode, in enforce mode or in both.
+_Avoid_: dry run, audit mode

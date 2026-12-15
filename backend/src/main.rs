@@ -6,6 +6,7 @@ mod db;
 mod enrich;
 mod ingest;
 mod jobs;
+mod policy;
 mod sentry;
 mod spread;
 mod stream;
@@ -3768,5 +3769,111 @@ mod tests {
             .bind(project).execute(&db).await.unwrap();
         jobs::retention(&db, &blobs).await.unwrap();
         assert_eq!(scalar(&db, started, project).await, 20);
+    }
+
+    /// #12: two reports with different policies give two history entries, a diff between them
+    /// and report-only coverage per page.
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL and Valkey"]
+    async fn policy_history_and_diff() {
+        let (db, valkey) = deps().await;
+        let (project, key) = new_project(&db).await;
+        let (st, rx) = state(db.clone(), valkey.clone());
+        let writer = tokio::spawn(ingest::writer::run(
+            rx,
+            db.clone(),
+            valkey,
+            st.ingest.clone(),
+        ));
+        let addr = spawn(st).await;
+        let fixture: Value =
+            serde_json::from_slice(include_bytes!("../tests/fixtures/chrome-legacy-host.json"))
+                .unwrap();
+        let path = format!("/r/{key}");
+        for (policy, disposition) in [
+            (
+                "default-src 'self'; script-src 'self' 'unsafe-inline'",
+                "report",
+            ),
+            (
+                "default-src 'self'; script-src 'self' 'nonce-x'; object-src 'none'",
+                "enforce",
+            ),
+        ] {
+            let mut body = fixture.clone();
+            body["csp-report"]["original-policy"] = json!(policy);
+            body["csp-report"]["disposition"] = json!(disposition);
+            let ctype = ("Content-Type", "application/csp-report");
+            let r = send(addr, "POST", &path, &[ctype], body.to_string().as_bytes()).await;
+            assert_eq!(r.status, 204, "{}", r.body);
+        }
+        let sql = "SELECT count(*) FROM policies WHERE project_id = $1";
+        assert_eq!(wait_for(&db, sql, project, 2).await, 2);
+
+        let (viewer, pw) = new_user(&db, "viewer", false).await;
+        let c = login(addr, &viewer, &pw).await.cookie();
+        let list = api(
+            addr,
+            "GET",
+            &format!("/api/projects/{project}/policies"),
+            &c,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(list.status, 200, "{}", list.body);
+        let items = list.json()["items"].as_array().unwrap().clone();
+        assert_eq!(items.len(), 2);
+        let has = |i: &Value, rule: &str| {
+            i["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["rule"] == rule)
+        };
+        let weak = items
+            .iter()
+            .find(|i| has(i, "unsafe-inline"))
+            .expect("weak policy");
+        let strong = items
+            .iter()
+            .find(|i| !has(i, "unsafe-inline"))
+            .expect("strong policy");
+
+        let url = format!(
+            "/api/projects/{project}/policies/diff?from={}&to={}",
+            weak["id"].as_str().unwrap(),
+            strong["id"].as_str().unwrap()
+        );
+        let d = api(addr, "GET", &url, &c, Value::Null).await;
+        assert_eq!(d.status, 200, "{}", d.body);
+        assert_eq!(
+            d.json()["changes"],
+            json!([
+                { "directive": "object-src", "status": "added", "added": ["'none'"], "removed": [] },
+                { "directive": "script-src", "status": "changed", "added": ["'nonce-…'"], "removed": ["'unsafe-inline'"] },
+            ])
+        );
+        let bad = format!("/api/projects/{project}/policies/diff?from=zz&to=zz");
+        assert_eq!(api(addr, "GET", &bad, &c, Value::Null).await.status, 400);
+
+        let now = chrono::Utc::now();
+        let url = format!(
+            "/api/projects/{project}/policies/coverage?from={}&to={}",
+            (now - chrono::TimeDelta::hours(1)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            (now + chrono::TimeDelta::hours(1)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        );
+        let cov = api(addr, "GET", &url, &c, Value::Null).await;
+        assert_eq!(cov.status, 200, "{}", cov.body);
+        assert_eq!(
+            cov.json()["items"],
+            json!([{ "host": "shop.example.com", "path": "/checkout", "enforce": 1, "report": 1 }])
+        );
+
+        writer.abort();
+        sqlx::query("DELETE FROM projects WHERE id = $1")
+            .bind(project)
+            .execute(&db)
+            .await
+            .unwrap();
     }
 }
