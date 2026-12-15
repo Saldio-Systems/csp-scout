@@ -1,0 +1,17 @@
+# The backend reads the client address from X-Forwarded-For and trusts it because only Envoy can
+# reach it. Keep it that way in the cluster. To scrape /metrics, add your Prometheus here, e.g.
+#   - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: monitoring } }
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: backend
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: backend }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: { app.kubernetes.io/name: envoy }
+      ports:
+        - { port: 8080 }

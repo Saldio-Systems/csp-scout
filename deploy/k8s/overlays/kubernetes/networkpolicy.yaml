@@ -1,0 +1,17 @@
+# Only the Ingress controller may reach Envoy: Envoy trusts the last X-Forwarded-For entry, which
+# the backend uses for rate limits and the login lock per IP. Set the namespace of your controller
+# (ingress-nginx by default; Traefik often runs in kube-system). A wrong one makes the site unreachable.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: envoy
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: envoy }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: ingress-nginx }
+      ports:
+        - { port: 8080 }

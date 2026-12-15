@@ -1,0 +1,23 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: cspscout
+  annotations:
+    # Sentry envelopes are up to 10 MiB, source map uploads up to 32 MiB per request.
+    nginx.ingress.kubernetes.io/proxy-body-size: 40m
+    # With cert-manager: cert-manager.io/cluster-issuer: letsencrypt
+spec:
+  # ingressClassName: nginx
+  tls:
+    - hosts: [cspscout.example.org]
+      secretName: cspscout-tls
+  rules:
+    - host: cspscout.example.org
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: envoy
+                port: { name: http }

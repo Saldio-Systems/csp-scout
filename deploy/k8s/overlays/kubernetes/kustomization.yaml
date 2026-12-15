@@ -1,0 +1,21 @@
+# Kubernetes with an Ingress controller (ingress-nginx or similar). Guide: docs/deployment.md.
+#   kubectl create namespace cspscout
+#   kubectl -n cspscout create secret generic cspscout --from-literal=PGPASSWORD=... (see the guide)
+#   kubectl apply -n cspscout -k deploy/k8s/overlays/kubernetes
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../base
+  - ingress.yaml
+  - networkpolicy.yaml
+
+components:
+  # Remove for an external PostgreSQL and Valkey, and set PGHOST/VALKEY_URL below.
+  - ../../components/in-cluster-db
+
+configMapGenerator:
+  - name: cspscout-config
+    behavior: merge
+    literals:
+      - PUBLIC_URL=https://cspscout.example.org
