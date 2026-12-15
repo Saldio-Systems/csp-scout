@@ -13,7 +13,7 @@ node_modules/
 frontend/.nuxt/
 frontend/.output/
 frontend/.data/
-frontend/dist/
+frontend/dist
 scripts/sentry-demo/dist/
 
 # os / editor
