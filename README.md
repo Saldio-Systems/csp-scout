@@ -184,10 +184,11 @@ Set `COOKIE_SECURE=false` only when the UI is reached over plain HTTP on a host 
 
 ## Using CSP Scout
 
-- **Dashboard:** KPIs compared with the previous period, and a timeline by directive with anomaly markers (hours far above the 7-day mean). Further panels show blocked hosts, newly seen hosts and scripts, the type of violation, affected pages and source files, browser, device, environment and a weekly pattern. Newly seen hosts are the most common sign of injected code. Click a value to filter by it; drag across the timeline to select a time range.
+- **Dashboard:** KPIs compared with the previous period, and a timeline by directive with anomaly markers (hours far above the 7-day mean) and markers where a new policy was first seen. Further panels show blocked hosts, newly seen hosts and scripts, the type of violation, affected pages and source files, browser, device, environment and a weekly pattern. Newly seen hosts are the most common sign of injected code. Click a value to filter by it; drag across the timeline to select a time range.
 - **Filters:** field → operator → values from a pick list with counts, so you never have to type strings. Filters are part of the URL and can be shared. Noise (browser extensions and registered noise hosts) is hidden by default.
 - **Explorer:** every report, with live insertion and a detail view (script sample, policy, raw JSON). Export to CSV or JSON. Saved views can be private or shared, and favorites appear in the sidebar.
 - **Issues:** identical violations are grouped. You get triage status, regression detection (resolved and seen again), comments and bulk actions.
+- **Policies:** every distinct CSP your reports carried, checked for weaknesses (`'unsafe-inline'` without nonce or hash, broad or bypassable script sources, missing `object-src`, `base-uri`, `frame-ancestors` and more), with a history, a diff between two policies and the pages that still run report-only. New policies show as markers on the dashboard timeline.
 - **Live:** new reports appear within 1–3 s. New issues and regressions show up as notifications.
 - **Search:** `Ctrl+K` / `⌘K` opens the command palette (pages, views, open issues).
 
