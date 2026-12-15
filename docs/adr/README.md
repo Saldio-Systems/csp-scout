@@ -39,4 +39,4 @@ An ADR records one architecture decision: the context that forced it, what we de
 | [0023](0023-existing-tests-change-only-with-approval.md) | Existing tests change only with a stated reason and a maintainer's approval | Accepted |
 | [0024](0024-release-health-and-user-feedback.md) | Release health from session counters, user feedback as issues | Accepted |
 | [0025](0025-reporting-api-types-as-report-type.md) | Integrity, COEP, COOP and Permissions-Policy reports as report types next to CSP | Accepted |
-| [0026](0026-email-alerts-via-smtp-from-the-environment.md) | Email alerts as an integration kind, one SMTP server from the environment, digests | Proposed |
+| [0026](0026-email-alerts-via-smtp-from-the-environment.md) | Email alerts as an integration kind, one SMTP server from the environment, digests | Accepted |

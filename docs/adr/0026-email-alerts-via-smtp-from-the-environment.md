@@ -1,6 +1,6 @@
 # 0026. Email alerts: an integration kind, one SMTP server from the environment, digests
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-15
 
 ## Context
