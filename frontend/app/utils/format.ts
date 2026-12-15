@@ -46,7 +46,16 @@ export const STATUS: Record<string, { label: string; color: 'error' | 'warning' 
 }
 
 /** Icon per issue type, in the command palette and lists. */
-export const ISSUE_ICON: Record<string, string> = { csp: 'i-lucide-shield-alert', error: 'i-lucide-bug', feedback: 'i-lucide-message-square-text' }
+export const ISSUE_ICON: Record<string, string> = {
+  csp: 'i-lucide-shield-alert', integrity: 'i-lucide-file-check', coep: 'i-lucide-box', coop: 'i-lucide-app-window',
+  'permissions-policy': 'i-lucide-key-round', error: 'i-lucide-bug', feedback: 'i-lucide-message-square-text',
+}
+
+/** Every issue type, Reporting API types first (ADR 0025). */
+export const REPORT_TYPES = ['csp', 'integrity', 'coep', 'coop', 'permissions-policy', 'error', 'feedback'] as const
+
+/** Error and feedback issues come from Sentry events; every other type from reports. */
+export const isSentry = (type: string) => type === 'error' || type === 'feedback'
 
 export const LEVEL: Record<string, { label: string; color: 'error' | 'warning' | 'info' | 'neutral' }> = {
   fatal: { label: t('level.fatal'), color: 'error' },

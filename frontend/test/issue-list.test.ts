@@ -42,6 +42,13 @@ describe('issues page', () => {
     expect(byText('button[role=tab]', t('issues.all')).textContent).toContain('7')
   })
 
+  it('shows integrity issues with their type and page', async () => {
+    await open([issue({ id: 9, report_type: 'integrity', title: 'script without integrity: cdn.example.net', document_host: 'shop.example', source_file: '' })])
+    expect(text()).toContain(t('reportType.integrity'))
+    expect(text()).toContain('script without integrity: cdn.example.net')
+    expect(text()).toContain('shop.example')
+  })
+
   it('reads the tab from the URL', async () => {
     await open([], '/issues?tab=resolved')
     expect(lists()[0]!.status).toEqual(['resolved'])

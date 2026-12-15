@@ -120,7 +120,12 @@ export default {
   },
   level: { fatal: 'Fatal', error: 'Error', warning: 'Warning', info: 'Info', debug: 'Debug', trace: 'Trace' },
   priority: { high: 'High', medium: 'Medium', low: 'Low' },
-  reportType: { csp: 'CSP', error: 'Error', feedback: 'Feedback' },
+  reportType: {
+    csp: 'CSP', integrity: 'Integrity (SRI)', coep: 'COEP', coop: 'COOP', 'permissions-policy': 'Permissions-Policy',
+    error: 'Error', feedback: 'Feedback',
+  },
+  /** What a report of each type says was violated (the `directive` column). */
+  violated: { csp: 'Directive', integrity: 'Destination', coep: 'COEP type', coop: 'COOP type', 'permissions-policy': 'Feature' },
   kind: {
     inline: 'Inline code',
     self: 'Own origin',
@@ -154,7 +159,7 @@ export default {
     format: 'Report format',
     status_code: 'HTTP status',
     issue_id: 'Issue',
-    report_type: 'Issue type',
+    report_type: 'Type',
     level: 'Level',
     environment: 'Environment',
     template: 'Message template',

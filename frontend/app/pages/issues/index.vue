@@ -32,10 +32,7 @@ const hideNoise = ref(true)
 const reportType = ref<ReportType | 'all'>('all')
 const level = ref<Level | 'all'>('all')
 const onlyMine = ref(false)
-const typeItems = [
-  { label: t('issues.allTypes'), value: 'all' }, { label: t('reportType.csp'), value: 'csp' }, { label: t('reportType.error'), value: 'error' },
-  { label: t('reportType.feedback'), value: 'feedback' },
-]
+const typeItems = [{ label: t('issues.allTypes'), value: 'all' }, ...REPORT_TYPES.map((value) => ({ label: t(`reportType.${value}`), value }))]
 const levelItems = [{ label: t('issues.allLevels'), value: 'all' }, ...Object.entries(LEVEL).map(([value, l]) => ({ label: l.label, value }))]
 const PAGE = 50
 const page = ref(0)
@@ -126,7 +123,7 @@ const columns = computed<TableColumn<Issue>[]>(() => [
         h(UBadge, { label: t(`reportType.${row.original.report_type}`), color: row.original.report_type === 'error' ? LEVEL[row.original.level]?.color ?? 'neutral' : 'neutral', variant: 'outline', size: 'sm' }),
         h('span', { class: 'mono truncate font-medium text-highlighted' }, row.original.title),
       ]),
-      h('div', { class: 'truncate text-xs text-muted' }, row.original.report_type === 'csp'
+      h('div', { class: 'truncate text-xs text-muted' }, !isSentry(row.original.report_type)
         ? `${row.original.document_host}${row.original.source_file ? ` · ${row.original.source_file}` : ''}`
         : row.original.culprit),
     ]),
@@ -153,10 +150,10 @@ const columns = computed<TableColumn<Issue>[]>(() => [
       <div class="flex flex-wrap items-center gap-2">
         <UInput v-model="q" icon="i-lucide-search" :placeholder="t('issues.searchPlaceholder')" class="w-72" spellcheck="false" :aria-label="t('issues.search')" />
         <USelect v-model="sort" :items="[{ label: t('issues.lastSeen'), value: 'last_seen' }, { label: t('issues.firstSeen'), value: 'first_seen' }, { label: t('issues.mostReports'), value: 'count' }]" class="w-44" :aria-label="t('issues.sort')" />
-        <USelect v-model="reportType" :items="typeItems" class="w-36" :aria-label="t('issues.type')" />
+        <USelect v-model="reportType" :items="typeItems" class="w-44" :aria-label="t('issues.type')" />
         <USelect v-model="level" :items="levelItems" class="w-36" :aria-label="t('issues.level')" />
         <USwitch v-model="onlyMine" :label="t('issues.assignedToMe')" size="sm" />
-        <USwitch v-model="hideNoise" :label="t('issues.hideExtensions')" :disabled="reportType !== 'all' && reportType !== 'csp'" size="sm" />
+        <USwitch v-model="hideNoise" :label="t('issues.hideExtensions')" :disabled="isSentry(reportType)" size="sm" />
         <div v-if="selected.size" class="ml-auto flex items-center gap-2">
           <span class="text-sm text-muted">{{ t('filter.selected', { n: selected.size }) }}</span>
           <UDropdownMenu :items="bulkItems">

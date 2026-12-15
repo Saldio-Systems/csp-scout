@@ -49,6 +49,8 @@ describe('fields', () => {
     expect(valueLabel('disposition', 'other')).toBe('other')
     expect(valueLabel('blocked_kind', 'no-such-kind')).toBe('no-such-kind')
     expect(valueLabel('port', 443)).toBe('443')
+    expect(valueLabel('report_type', 'integrity')).toBe(t('reportType.integrity'))
+    expect(valueLabel('report_type', 'no-such-type')).toBe('no-such-type')
   })
 })
 
