@@ -1,15 +1,18 @@
 //! Sentry SDK endpoints (ADR 0011, protocol notes in `docs/sentry/README.md`).
 //!
 //! Auth, decompression, CORS, rate limits and responses as the SDKs expect them.
-//! Error events go through `pipeline` (#18), logs through `logs` (#19), CSP reports sent to
-//! `/security/` through the normal CSP pipeline; other envelope items are counted and dropped
-//! until their phase stores them (spans: #20, …).
+//! Error events go through `pipeline` (#18), logs through `logs` (#19), sessions through
+//! `sessions` and user feedback through `feedback` (#20), CSP reports sent to `/security/` through
+//! the normal CSP pipeline; other envelope items are counted and dropped until their phase stores
+//! them (spans: #21, …).
 
 pub mod envelope;
 pub mod event;
+pub mod feedback;
 pub mod grouping;
 pub mod logs;
 pub mod pipeline;
+pub mod sessions;
 pub mod symbolicate;
 pub mod upload;
 
@@ -342,13 +345,24 @@ pub async fn envelope(
     if !limited.is_empty() {
         s.ingest.stats.rejected_rate.fetch_add(1, Relaxed);
     }
-    for (ty, cat, queue) in [("event", "error", &s.errors), ("log", "log_item", &s.logs)] {
+    for (ty, cat, queue) in [
+        ("event", "error", &s.errors),
+        ("log", "log_item", &s.logs),
+        ("session", "session", &s.sessions),
+        ("sessions", "session", &s.sessions),
+        ("user_report", "feedback", &s.feedback),
+    ] {
         if !limited.contains(&cat) {
             let items = env.items.iter().filter(|i| i.ty == ty);
             if !enqueue(queue, &project, items.map(|i| i.payload)) {
                 limited.push(cat);
             }
         }
+    }
+    if !limited.contains(&"feedback")
+        && !enqueue_feedback(&s.feedback, &project, &env, limited.contains(&"attachment"))
+    {
+        limited.push("feedback");
     }
     respond(
         event_id(env.header.get("event_id")),
@@ -404,9 +418,37 @@ fn enqueue<'a>(
             identified: project.identified,
             received_at,
             payload: p.to_vec(),
+            attachment: None,
         };
         queue.push(raw).is_ok()
     })
+}
+
+/// The envelope's `feedback` item with the first image attachment as its screenshot, unless
+/// attachments are rate limited. False when the queue is full.
+fn enqueue_feedback(
+    queue: &pipeline::Queue,
+    project: &ingest::Project,
+    env: &envelope::Envelope,
+    no_attachments: bool,
+) -> bool {
+    let Some(item) = env.items.iter().find(|i| i.ty == "feedback") else {
+        return true;
+    };
+    let shot = env
+        .items
+        .iter()
+        .filter(|i| !no_attachments && i.ty == "attachment")
+        .map(|i| i.payload)
+        .find(|p| p.len() <= feedback::SCREENSHOT_LIMIT && feedback::image_type(p).is_some());
+    let raw = pipeline::Raw {
+        project_id: project.id,
+        identified: project.identified,
+        received_at: Utc::now(),
+        payload: item.payload.to_vec(),
+        attachment: shot.map(<[u8]>::to_vec),
+    };
+    queue.push(raw).is_ok()
 }
 
 /// CSP reports in Sentry's report-uri format (`/security/?sentry_key=…`), stored like `/r/` reports.

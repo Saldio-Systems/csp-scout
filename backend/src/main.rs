@@ -40,7 +40,10 @@ pub struct AppState {
     pub errors: sentry::pipeline::Queue,
     /// Queue of the Sentry log pipeline (#19).
     pub logs: sentry::pipeline::Queue,
-    /// Large binaries: source maps (ADR 0012).
+    /// Queues of Sentry sessions and user feedback (#20).
+    pub sessions: sentry::pipeline::Queue,
+    pub feedback: sentry::pipeline::Queue,
+    /// Large binaries: source maps, feedback screenshots (ADR 0012).
     pub blobs: blob::Blobs,
     pub live: stream::Live,
     pub alerts: Arc<alerts::Config>,
@@ -111,7 +114,11 @@ async fn main() {
         blobs.clone(),
         sentry_cfg.clone(),
     );
-    let (logs, log_task) = sentry::logs::spawn(db.clone(), valkey.clone(), sentry_cfg);
+    let (logs, log_task) = sentry::logs::spawn(db.clone(), valkey.clone(), sentry_cfg.clone());
+    let (sessions, session_task) =
+        sentry::sessions::spawn(db.clone(), valkey.clone(), sentry_cfg.clone());
+    let (feedback, feedback_task) =
+        sentry::feedback::spawn(db.clone(), valkey.clone(), blobs.clone(), sentry_cfg);
     jobs::spawn(db.clone(), blobs.clone(), ingest.clone());
     let alerts = Arc::new(alerts::Config::from_env());
     alerts::dispatch::spawn(db.clone(), alerts.clone());
@@ -128,6 +135,8 @@ async fn main() {
         sentry: Arc::default(),
         errors,
         logs,
+        sessions,
+        feedback,
         blobs,
         live,
         alerts,
@@ -143,7 +152,12 @@ async fn main() {
     // The router (and with it the queue senders) is gone: the writers store what is left and end.
     if tokio::time::timeout(
         Duration::from_secs(15),
-        futures_util::future::join_all(writers.into_iter().chain([error_task, log_task])),
+        futures_util::future::join_all(writers.into_iter().chain([
+            error_task,
+            log_task,
+            session_task,
+            feedback_task,
+        ])),
     )
     .await
     .is_err()
@@ -349,6 +363,35 @@ async fn metrics(State(s): State<AppState>) -> ([(header::HeaderName, &'static s
         "# HELP cspscout_sentry_log_queue_depth Sentry log items waiting for processing\n# TYPE cspscout_sentry_log_queue_depth gauge\ncspscout_sentry_log_queue_depth {}\n",
         s.logs.depth()
     );
+    for (family, q) in [("session", &s.sessions), ("feedback", &s.feedback)] {
+        let st = &q.stats;
+        out += &c(
+            &format!("cspscout_sentry_{family}_items_accepted_total"),
+            &format!("Sentry {family} items queued for processing"),
+            st.accepted.load(Relaxed),
+        );
+        out += &c(
+            &format!("cspscout_sentry_{family}_items_written_total"),
+            &format!("Sentry {family} items stored"),
+            st.written.load(Relaxed),
+        );
+        out += &c(
+            &format!("cspscout_sentry_{family}_items_dropped_total"),
+            &format!(
+                "Sentry {family} items lost: queue full, too large, invalid or refused by the database"
+            ),
+            st.dropped.load(Relaxed),
+        );
+        out += &c(
+            &format!("cspscout_sentry_{family}_write_errors_total"),
+            &format!("Failed Sentry {family} batch writes"),
+            st.write_errors.load(Relaxed),
+        );
+        out += &format!(
+            "# HELP cspscout_sentry_{family}_queue_depth Sentry {family} items waiting for processing\n# TYPE cspscout_sentry_{family}_queue_depth gauge\ncspscout_sentry_{family}_queue_depth {}\n",
+            q.depth()
+        );
+    }
     out += &format!(
         "# HELP cspscout_queue_depth Reports waiting for the writer\n# TYPE cspscout_queue_depth gauge\ncspscout_queue_depth {}\n",
         s.ingest.queue_depth()
@@ -436,14 +479,13 @@ mod tests {
                 user_secret: b"test-user-secret".to_vec(),
             },
         );
-        let (logs, _) = sentry::logs::spawn(
-            db.clone(),
-            valkey.clone(),
-            sentry::pipeline::Config {
-                strip_query: true,
-                user_secret: b"test-user-secret".to_vec(),
-            },
-        );
+        let cfg = sentry::pipeline::Config {
+            strip_query: true,
+            user_secret: b"test-user-secret".to_vec(),
+        };
+        let (logs, _) = sentry::logs::spawn(db.clone(), valkey.clone(), cfg.clone());
+        let (sessions, _) = sentry::sessions::spawn(db.clone(), valkey.clone(), cfg.clone());
+        let (feedback, _) = sentry::feedback::spawn(db.clone(), valkey.clone(), blobs.clone(), cfg);
         (
             AppState {
                 db,
@@ -452,6 +494,8 @@ mod tests {
                 sentry: Arc::default(),
                 errors,
                 logs,
+                sessions,
+                feedback,
                 blobs,
                 live,
                 alerts: Arc::new(alerts::Config::new(
@@ -3134,5 +3178,271 @@ mod tests {
             scalar(&db, "SELECT count(*) FROM log_rollup_minute WHERE project_id = $1 AND bucket < now() - interval '14 days'", project).await,
             0
         );
+    }
+
+    /// Release health and user feedback (#20): the captured browser session updates (application
+    /// mode), a server aggregate (request mode) and a widget feedback with its screenshot go
+    /// through the envelope endpoint; the releases API returns the hand-computed rates
+    /// (`scripts/sentry-demo/capture-health.mjs`) and the feedback is an issue with its screenshot.
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL and Valkey"]
+    async fn release_health_and_feedback_end_to_end() {
+        let (db, valkey) = deps().await;
+        let (project, key) = new_project(&db).await;
+        let (st, _rx) = state(db.clone(), valkey.clone());
+        let session_stats = st.sessions.stats.clone();
+        let blobs = st.blobs.clone();
+        let addr = spawn(st).await;
+        let (viewer, pw) = new_user(&db, "viewer", false).await;
+        let cookie = login(addr, &viewer, &pw).await.cookie();
+        let path = format!("/api/{project}/envelope/?sentry_key={key}");
+        let browser = [("Content-Type", "text/plain;charset=UTF-8")];
+        let post = |body: Vec<u8>| {
+            let path = path.clone();
+            async move {
+                let r = send(addr, "POST", &path, &browser, &body).await;
+                assert_eq!(r.status, 200, "{}", r.body);
+            }
+        };
+        // The fixtures carry the time they were captured: move them close to now.
+        let now = chrono::Utc::now();
+        let shift = |raw: &[u8], from: &str, to: String| {
+            String::from_utf8(raw.to_vec())
+                .unwrap()
+                .replace(from, &to)
+                .into_bytes()
+        };
+        let mut files: Vec<_> = std::fs::read_dir("tests/fixtures/sentry-browser-sessions")
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        files.sort();
+        let recent = (now - chrono::TimeDelta::minutes(10)).format("%Y-%m-%dT%H:%M:%S");
+        let updates: Vec<Vec<u8>> = files
+            .iter()
+            .map(|f| {
+                shift(
+                    &std::fs::read(f).unwrap(),
+                    "2026-12-15T12:51:39",
+                    recent.to_string(),
+                )
+            })
+            .collect();
+        for u in &updates {
+            post(u.clone()).await;
+        }
+        let hour = (now - chrono::TimeDelta::hours(2)).format("%Y-%m-%dT%H:");
+        post(shift(
+            include_bytes!("../tests/fixtures/sentry-server-sessions.envelope"),
+            "2026-12-14T16:",
+            hour.to_string(),
+        ))
+        .await;
+        post(include_bytes!("../tests/fixtures/sentry-browser-feedback-error.envelope").to_vec())
+            .await;
+        post(include_bytes!("../tests/fixtures/sentry-browser-feedback.envelope").to_vec()).await;
+
+        let started = "SELECT COALESCE(sum(sessions), 0)::bigint FROM session_rollup_hour
+                       WHERE project_id = $1 AND status = 'started'";
+        assert_eq!(wait_for(&db, started, project, 20).await, 20);
+        let feedback =
+            "SELECT count(*) FROM issues WHERE project_id = $1 AND report_type = 'feedback'";
+        assert_eq!(wait_for(&db, feedback, project, 1).await, 1);
+        let errors = "SELECT count(*) FROM events WHERE project_id = $1";
+        assert_eq!(wait_for(&db, errors, project, 2).await, 2);
+        // Sessions, users and the crash dedupe are written in order, so the rollup is complete.
+        for _ in 0..50 {
+            if session_stats.written.load(Relaxed) >= 13 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+
+        let releases = |env: Option<&str>| {
+            let cookie = cookie.clone();
+            let body = json!({ "project": project, "from": now - chrono::TimeDelta::days(1),
+                               "to": now + chrono::TimeDelta::hours(1), "environment": env });
+            async move {
+                let r = api(addr, "POST", "/api/releases", &cookie, body).await;
+                assert_eq!(r.status, 200, "{}", r.body);
+                r.json()
+            }
+        };
+        let close = |v: &Value, want: f64| {
+            assert!((v.as_f64().unwrap() - want).abs() < 1e-3, "{v} != {want}");
+        };
+        let all = releases(None).await;
+        let by = |name: &str| {
+            all["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["release"] == name)
+                .unwrap()
+                .clone()
+        };
+        let demo = by("demo@1.0.0");
+        assert_eq!(
+            (&demo["sessions"], &demo["crashes"]),
+            (&json!(5), &json!(2))
+        );
+        close(&demo["crash_free_sessions"], 0.6);
+        assert_eq!(
+            (&demo["users"], &demo["crashed_users"]),
+            (&json!(3), &json!(1))
+        );
+        close(&demo["crash_free_users"], 2.0 / 3.0);
+        close(&demo["adoption"], 0.25);
+        assert_eq!(demo["errors"], 1, "the error event, not the feedback");
+        let api_release = by("api@2.0.0");
+        assert_eq!(
+            (&api_release["sessions"], &api_release["crashes"]),
+            (&json!(15), &json!(1))
+        );
+        close(&api_release["crash_free_sessions"], 14.0 / 15.0);
+        assert_eq!(api_release["users"], 0, "request mode sends no users");
+        assert!(api_release["crash_free_users"].is_null());
+        close(&api_release["adoption"], 0.75);
+        let totals = &all["totals"];
+        assert_eq!(
+            (&totals["sessions"], &totals["crashes"]),
+            (&json!(20), &json!(3))
+        );
+        close(&totals["crash_free_sessions"], 0.85);
+        assert_eq!(all["environments"], json!(["production", "test"]));
+        let test = releases(Some("test")).await;
+        assert_eq!(test["items"].as_array().unwrap().len(), 1);
+        close(&test["items"][0]["adoption"], 1.0);
+
+        // A crash sent again in a later batch counts once (Valkey remembers the session).
+        let written = session_stats.written.load(Relaxed);
+        post(updates[4].clone()).await;
+        for _ in 0..50 {
+            if session_stats.written.load(Relaxed) > written {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(releases(None).await["totals"]["crashes"], 3);
+        let r = api(
+            addr,
+            "POST",
+            "/api/releases",
+            &cookie,
+            json!({"project": project,
+            "from": now, "to": now - chrono::TimeDelta::hours(1)}),
+        )
+        .await;
+        assert_eq!(r.status, 400);
+        assert_eq!(
+            send(addr, "POST", "/api/releases", &[], b"").await.status,
+            401
+        );
+
+        // Feedback: its own issue, linked to the error, strict privacy, screenshot served as PNG.
+        let list = api(
+            addr,
+            "POST",
+            "/api/issues",
+            &cookie,
+            json!({ "project": project, "report_type": "feedback" }),
+        )
+        .await
+        .json();
+        let item = &list["items"][0];
+        assert_eq!(list["items"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            (&item["title"], &item["level"]),
+            (&json!("The pay button does nothing."), &json!("info"))
+        );
+        assert_eq!(item["culprit"], "https://shop.example.com/checkout");
+        let id = item["id"].as_i64().unwrap();
+        let error_issue: i64 = sqlx::query_scalar(
+            "SELECT issue_id FROM events WHERE project_id = $1 AND event_id = '233654131f9c4b04a71da67920d3b2db'")
+            .bind(project).fetch_one(&db).await.unwrap();
+        let d = api(
+            addr,
+            "GET",
+            &format!("/api/issues/{id}"),
+            &cookie,
+            Value::Null,
+        )
+        .await
+        .json();
+        assert_eq!(d["associated_issue_id"], error_issue);
+        let f = &d["latest_event"]["feedback"];
+        assert_eq!(f["message"], "The pay button does nothing.\nI tried twice.");
+        assert_eq!(f["screenshot"]["content_type"], "image/png");
+        let stored: String =
+            sqlx::query_scalar("SELECT data::text FROM events WHERE issue_id = $1")
+                .bind(id)
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        for secret in ["anna@example.com", "Anna", "s3cret"] {
+            assert!(!stored.contains(secret), "{secret} in {stored}");
+        }
+
+        let raw = |path: String| {
+            let cookie = cookie.clone();
+            async move {
+                let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+                let req = format!(
+                    "GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\nCookie: {cookie}\r\n\r\n"
+                );
+                s.write_all(req.as_bytes()).await.unwrap();
+                let mut buf = vec![];
+                s.read_to_end(&mut buf).await.unwrap();
+                let at = buf.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+                (
+                    String::from_utf8_lossy(&buf[..at]).to_ascii_lowercase(),
+                    buf[at + 4..].to_vec(),
+                )
+            }
+        };
+        let (head, body) = raw(format!("/api/issues/{id}/screenshot")).await;
+        assert!(head.starts_with("http/1.1 200"), "{head}");
+        assert!(head.contains("content-type: image/png"), "{head}");
+        assert!(head.contains("x-content-type-options: nosniff"), "{head}");
+        assert!(head.contains("sandbox"), "{head}");
+        let png = sentry::envelope::parse(include_bytes!(
+            "../tests/fixtures/sentry-browser-feedback.envelope"
+        ))
+        .unwrap()
+        .items[1]
+            .payload
+            .to_vec();
+        assert_eq!(body, png);
+        // The DSN key is public: a resend with the same event_id must not replace the screenshot.
+        let original = include_bytes!("../tests/fixtures/sentry-browser-feedback.envelope");
+        let at = original
+            .windows(png.len())
+            .position(|w| w == png.as_slice())
+            .unwrap();
+        let mut forged = original.to_vec();
+        forged[at + png.len() - 1] ^= 0xff;
+        post(forged).await;
+        assert_eq!(wait_for(&db, errors, project, 3).await, 3);
+        let (head, body) = raw(format!("/api/issues/{id}/screenshot")).await;
+        assert!(head.starts_with("http/1.1 200"), "{head}");
+        assert_eq!(body, png, "the first screenshot stays");
+        let (head, _) = raw(format!("/api/issues/{error_issue}/screenshot")).await;
+        assert!(head.starts_with("http/1.1 404"), "{head}");
+        let key = object_store::path::Path::from(sentry::feedback::screenshot_key(
+            project,
+            "455d5f9bfee54d09b7530259910c7f5e",
+        ));
+        assert!(
+            object_store::ObjectStoreExt::head(&*blobs, &key)
+                .await
+                .is_ok()
+        );
+
+        // Retention: rollups older than 13 months go, the rest stays.
+        sqlx::query("INSERT INTO session_rollup_hour (project_id, bucket, release, environment, status, sessions)
+                     VALUES ($1, now() - interval '400 days', 'old', '', 'started', 1)")
+            .bind(project).execute(&db).await.unwrap();
+        jobs::retention(&db, &blobs).await.unwrap();
+        assert_eq!(scalar(&db, started, project).await, 20);
     }
 }

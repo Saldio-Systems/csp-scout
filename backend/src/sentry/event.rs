@@ -22,6 +22,8 @@ pub struct Ctx<'a> {
 #[derive(Debug, Clone)]
 pub struct ErrorEvent {
     pub project_id: i64,
+    /// `error`, or `feedback` for user feedback (ADR 0024).
+    pub report_type: &'static str,
     pub event_id: String,
     pub received_at: DateTime<Utc>,
     pub occurred_at: DateTime<Utc>,
@@ -286,6 +288,7 @@ pub fn normalize(project_id: i64, raw: &Value, ctx: &Ctx) -> ErrorEvent {
     let data = Value::Object(o);
     ErrorEvent {
         project_id,
+        report_type: "error",
         event_id,
         received_at: ctx.received_at,
         occurred_at,

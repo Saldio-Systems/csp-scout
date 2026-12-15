@@ -10,8 +10,8 @@ Sentry's develop docs moved from `develop.sentry.dev/sdk/data-model/*` to `devel
 |---|---|---|---|
 | Errors and issues | `event`, `attachment` | Phase 1 | #18 |
 | Logs | `log` | Phase 2, stored | #19 |
-| Release health | `session`, `sessions` | Phase 3 | #20 |
-| User feedback | `feedback`, `user_report` (deprecated) | Phase 3 | #20 |
+| Release health | `session`, `sessions` | Phase 3, stored | #20 |
+| User feedback | `feedback`, `user_report` (deprecated) | Phase 3, stored | #20 |
 | Tracing, Web Vitals | `transaction`, `span` | Phase 4 | #21 |
 | Session replay | `replay_event`, `replay_recording` | Phase 5 | #22 |
 | Server SDKs | `event` (threads, vars, request) | Phase 6 | #23 |
@@ -132,6 +132,10 @@ Sources: <https://develop.sentry.dev/sdk/telemetry/logs/>, <https://develop.sent
 
 - `session`: `sid`, `did`, `seq`, `init`, `started`, `status` (`ok|exited|crashed|abnormal|unhandled`), `errors`, `attrs.release` (required), `attrs.environment`. `sessions`: pre-aggregated per-minute buckets from server SDKs.
 - `feedback`: an event with `contexts.feedback` (`message`, `contact_email`, `name`, `url`, `associated_event_id`, `replay_id`); screenshots come as attachments with the same `event_id`.
+- What the browser SDK 11 sends (captured): `did` is `user.id`, else the e-mail or user name. An unhandled error sets status `unhandled` (before SDK 11: `crashed`). A session that is no longer `ok` is sent again when the next session starts or the user changes, sometimes with a new `did`. The feedback widget sends the screenshot as an `attachment` item `screenshot.png` with `content_type: application/png` in the feedback's envelope.
+- What CSP Scout stores (#20, [ADR 0024](../adr/0024-release-health-and-user-feedback.md)): per hour of the session's `started` time, release and environment the counts `started` (`init: true`, or the total of an aggregate bucket), `crashed`, `unhandled` and `abnormal`; a session's end counts once per `sid` (deduplicated in Valkey for 5 days). `exited` and `errored` are not stored; a session without a release is dropped. Users are counted as the `user.id` HMAC of `did` in Valkey sketches. Crash = `crashed` or `unhandled`; crash-free = 1 − crashes / started. Rollups are kept 13 months.
+- Each feedback (and `user_report`) is an issue of type `feedback` with one event. The message is kept; `strict` drops `name` and `contact_email`; the URL loses its query string. The first PNG, JPEG or WebP attachment (by magic bytes, up to 5 MiB) is its screenshot, in the blob store at `attachments/<project>/<event_id>/screenshot` and removed with its event (90 days).
+- Captured fixtures: `backend/tests/fixtures/sentry-browser-sessions/` (one envelope per update, application mode), `sentry-server-sessions.envelope` (request mode, serialized by the SDK's `createSessionEnvelope`), `sentry-browser-feedback.envelope` and `sentry-browser-feedback-error.envelope`, from `npm run capture-health` in `scripts/sentry-demo`; the hand-computed rates are in the script.
 
 Sources: <https://develop.sentry.dev/sdk/telemetry/sessions/>, <https://develop.sentry.dev/sdk/telemetry/feedbacks/>, <https://docs.sentry.io/product/releases/health/>
 

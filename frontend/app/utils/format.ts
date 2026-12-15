@@ -45,6 +45,9 @@ export const STATUS: Record<string, { label: string; color: 'error' | 'warning' 
   regressed: { label: t('status.regressed'), color: 'error' },
 }
 
+/** Icon per issue type, in the command palette and lists. */
+export const ISSUE_ICON: Record<string, string> = { csp: 'i-lucide-shield-alert', error: 'i-lucide-bug', feedback: 'i-lucide-message-square-text' }
+
 export const LEVEL: Record<string, { label: string; color: 'error' | 'warning' | 'info' | 'neutral' }> = {
   fatal: { label: t('level.fatal'), color: 'error' },
   error: { label: t('level.error'), color: 'error' },

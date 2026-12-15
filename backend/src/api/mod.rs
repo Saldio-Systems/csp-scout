@@ -5,6 +5,7 @@ pub mod alerts;
 pub mod issues;
 pub mod logs;
 pub mod query;
+pub mod releases;
 pub mod tokens;
 pub mod views;
 
@@ -146,6 +147,8 @@ pub fn routes() -> axum::Router<AppState> {
         .route("/api/issues/{id}/comments", post(issues::comment))
         .route("/api/issues/{id}/merge", post(issues::merge))
         .route("/api/issues/{id}/events", get(issues::events))
+        .route("/api/issues/{id}/screenshot", get(issues::screenshot))
+        .route("/api/releases", post(releases::list))
         .route("/api/events/{id}", get(issues::event))
         .route("/api/logs", post(logs::list))
         .route("/api/logs/fields", get(logs::fields))

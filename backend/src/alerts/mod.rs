@@ -242,8 +242,9 @@ fn describe(trigger: &str, i: &Item) -> String {
     if trigger == "host.new" {
         return i.blocked_host.clone();
     }
-    // Error titles hold no raw values: they are parameterised at ingest (ADR 0016).
-    if i.report_type == "error" {
+    // Error titles hold no raw values: they are parameterised at ingest (ADR 0016). Feedback
+    // titles are the first line of the message, kept in both privacy levels (ADR 0024).
+    if i.report_type != "csp" {
         return match i.culprit.as_str() {
             "" => i.title.clone(),
             c => format!("{} in {c}", i.title),

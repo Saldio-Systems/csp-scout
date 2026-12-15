@@ -1,6 +1,6 @@
 //! Error events (ADR 0011): handler → bounded queue → processing (parse, symbolicate,
 //! normalise, group) on the blocking pool → one transaction per batch (issues, releases,
-//! events, alert outbox).
+//! events, alert outbox). User feedback (`feedback`) is written by the same `flush`.
 
 use super::event::{self, ErrorEvent};
 use super::grouping;
@@ -34,6 +34,8 @@ pub struct Raw {
     pub identified: bool,
     pub received_at: DateTime<Utc>,
     pub payload: Vec<u8>,
+    /// A feedback's screenshot from the same envelope (ADR 0024); None for every other item.
+    pub attachment: Option<Vec<u8>>,
 }
 
 #[derive(Default)]
@@ -54,7 +56,12 @@ pub struct Queue {
 impl Queue {
     /// An empty queue of `QUEUE` items and its receiving end.
     pub fn channel() -> (Queue, mpsc::Receiver<Raw>) {
-        let (tx, rx) = mpsc::channel(QUEUE);
+        Self::bounded(QUEUE)
+    }
+
+    /// An empty queue of `cap` items, for families whose items are larger (feedback screenshots).
+    pub fn bounded(cap: usize) -> (Queue, mpsc::Receiver<Raw>) {
+        let (tx, rx) = mpsc::channel(cap);
         let stats = Arc::new(Stats::default());
         (Queue { tx, stats }, rx)
     }
@@ -168,7 +175,12 @@ fn process(
         .collect()
 }
 
-async fn write(db: &PgPool, valkey: &ConnectionManager, events: &[ErrorEvent], stats: &Stats) {
+pub(super) async fn write(
+    db: &PgPool,
+    valkey: &ConnectionManager,
+    events: &[ErrorEvent],
+    stats: &Stats,
+) {
     if events.is_empty() {
         return;
     }
@@ -249,13 +261,13 @@ pub async fn flush(db: &PgPool, events: &[ErrorEvent]) -> Result<Summary, sqlx::
             let e = g.first;
             b.push_bind(*project)
                 .push_bind(fp)
-                .push_bind("error")
+                .push_bind(e.report_type)
                 .push_bind(&e.title)
                 .push_bind(&e.culprit)
                 .push_bind(e.level)
                 .push_bind(&e.platform)
                 .push_bind(event::priority(e.level))
-                .push_bind(grouping::VERSION)
+                .push_bind((e.report_type == "error").then_some(grouping::VERSION))
                 .push_bind(g.first_seen)
                 .push_bind(g.last_seen)
                 .push_bind(g.count)
@@ -283,7 +295,7 @@ pub async fn flush(db: &PgPool, events: &[ErrorEvent]) -> Result<Summary, sqlx::
             let issue = NewIssue {
                 id: u.id,
                 project_id: u.project_id,
-                report_type: "error",
+                report_type: g.first.report_type,
                 title: g.first.title.clone(),
                 culprit: g.first.culprit.clone(),
                 level: g.first.level.into(),

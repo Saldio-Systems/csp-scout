@@ -21,6 +21,8 @@ const DELIVERY_RETENTION_DAYS: i64 = 30;
 const EVENT_RETENTION_DAYS: i64 = 90;
 /// Source maps no event has used for this long (ADR 0012).
 const ARTIFACT_RETENTION_DAYS: i64 = 90;
+/// Session rollups: 13 months (ADR 0017), so a year can be compared with the one before.
+const SESSION_RETENTION_DAYS: i64 = 396;
 /// Chunks of an upload that was never assembled, and blobs whose row is gone, after this.
 const ORPHAN_HOURS: i64 = 24;
 
@@ -87,6 +89,13 @@ pub async fn retention(db: &PgPool, blobs: &Blobs) -> Result<(), sqlx::Error> {
         let logs_before = now - TimeDelta::days(settings.retention_logs_days);
         let logs = delete_batched(&mut conn, "logs", "received_at", logs_before).await?
             + delete_batched(&mut conn, "log_rollup_minute", "bucket", logs_before).await?;
+        let session_rollups = delete_batched(
+            &mut conn,
+            "session_rollup_hour",
+            "bucket",
+            now - TimeDelta::days(SESSION_RETENTION_DAYS),
+        )
+        .await?;
         let sessions = sqlx::query("DELETE FROM sessions WHERE expires_at < $1")
             .bind(now)
             .execute(&mut *conn)
@@ -99,11 +108,14 @@ pub async fn retention(db: &PgPool, blobs: &Blobs) -> Result<(), sqlx::Error> {
             .await?
             .rows_affected();
         let artifacts = artifacts(&mut conn, blobs, now).await?;
-        if raw + minute + hour + events + logs + sessions + deliveries + artifacts > 0 {
+        if raw + minute + hour + events + logs + session_rollups + sessions + deliveries + artifacts
+            > 0
+        {
             tracing::info!(
                 raw,
                 events,
                 logs,
+                session_rollups,
                 artifacts,
                 minute,
                 hour,
@@ -123,8 +135,8 @@ pub async fn retention(db: &PgPool, blobs: &Blobs) -> Result<(), sqlx::Error> {
 }
 
 /// Unused source maps (row first, then the blob), then blobs no row points to: chunks of
-/// uploads never assembled, and files of a failed assemble. Blob errors are logged and
-/// retried next run.
+/// uploads never assembled, files of a failed assemble, and feedback screenshots whose event
+/// is gone (ADR 0024). Blob errors are logged and retried next run.
 async fn artifacts(
     conn: &mut PgConnection,
     blobs: &Blobs,
@@ -149,13 +161,14 @@ async fn artifacts(
             .try_collect::<Vec<_>>()
             .await
     };
-    let (chunks, files) = match tokio::try_join!(listed("chunks"), listed("artifacts")) {
-        Ok(found) => found,
-        Err(e) => {
-            tracing::warn!(error = %e, "blob store not listed");
-            return Ok(gone.len() as u64);
-        }
-    };
+    let (chunks, files, shots) =
+        match tokio::try_join!(listed("chunks"), listed("artifacts"), listed("attachments")) {
+            Ok(found) => found,
+            Err(e) => {
+                tracing::warn!(error = %e, "blob store not listed");
+                return Ok(gone.len() as u64);
+            }
+        };
     let mut orphans = chunks;
     for batch in files.chunks(500) {
         let keys: Vec<String> = batch.iter().map(ToString::to_string).collect();
@@ -180,12 +193,58 @@ async fn artifacts(
                 .cloned(),
         );
     }
+    orphans.extend(attachment_orphans(conn, shots).await?);
     for p in &orphans {
         if let Err(e) = blobs.delete(p).await {
             tracing::warn!(error = %e, "orphan blob not deleted");
         }
     }
     Ok((gone.len() + orphans.len()) as u64)
+}
+
+/// (project, event id) of a blob at `attachments/<project>/<event_id>/…`.
+fn event_of(p: &BlobPath) -> Option<(i64, String)> {
+    let mut parts = p.parts().skip(1);
+    let project = parts.next()?.as_ref().parse().ok()?;
+    Some((project, parts.next()?.as_ref().to_owned()))
+}
+
+/// Screenshots whose event no longer exists (deleted by retention or with its project).
+async fn attachment_orphans(
+    conn: &mut PgConnection,
+    paths: Vec<BlobPath>,
+) -> Result<Vec<BlobPath>, sqlx::Error> {
+    let mut orphans = vec![];
+    for batch in paths.chunks(500) {
+        let ids: Vec<(i64, String)> = batch.iter().filter_map(event_of).collect();
+        let mut known = std::collections::HashSet::new();
+        if !ids.is_empty() {
+            let mut q = sqlx::QueryBuilder::<sqlx::Postgres>::new(
+                "SELECT project_id, event_id FROM events WHERE (project_id, event_id) IN (",
+            );
+            let mut sep = q.separated(", ");
+            for (project, event) in &ids {
+                sep.push("(")
+                    .push_bind_unseparated(*project)
+                    .push_unseparated(", ")
+                    .push_bind_unseparated(event.clone())
+                    .push_unseparated(")");
+            }
+            q.push(")");
+            known.extend(
+                q.build_query_as::<(i64, String)>()
+                    .fetch_all(&mut *conn)
+                    .await?,
+            );
+        }
+        orphans.extend(
+            batch
+                .iter()
+                .filter(|p| !event_of(p).is_some_and(|id| known.contains(&id)))
+                .cloned(),
+        );
+    }
+    Ok(orphans)
 }
 
 /// Small steps with a pause, so ingest and dashboards keep running during the cleanup:
@@ -232,5 +291,25 @@ async fn delete_batched(
             return Ok(total);
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn screenshot_key_names_its_event() {
+        let key = crate::sentry::feedback::screenshot_key(7, "455d5f9bfee54d09b7530259910c7f5e");
+        assert_eq!(
+            event_of(&BlobPath::from(key)),
+            Some((7, "455d5f9bfee54d09b7530259910c7f5e".into()))
+        );
+        // No event can match: the sweep deletes such a blob once it is 24 hours old.
+        assert_eq!(
+            event_of(&BlobPath::from("attachments/x/y/screenshot")),
+            None
+        );
+        assert_eq!(event_of(&BlobPath::from("attachments")), None);
     }
 }
