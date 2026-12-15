@@ -30,10 +30,10 @@ An ADR records one architecture decision: the context that forced it, what we de
 | [0014](0014-project-scoped-upload-tokens.md) | Project-scoped API tokens for sentry-cli uploads | Accepted |
 | [0015](0015-per-project-privacy-levels.md) | Per-project privacy levels for Sentry data | Accepted |
 | [0016](0016-error-grouping-v1.md) | Error grouping v1 after Sentry's stack-trace rules, versioned per issue | Accepted |
-| [0017](0017-logs-spans-and-sessions-in-postgresql.md) | Logs, spans and sessions in PostgreSQL | Proposed |
+| [0017](0017-logs-spans-and-sessions-in-postgresql.md) | Logs, spans and sessions in PostgreSQL | Accepted |
 | [0018](0018-stable-user-id-hmac-for-sentry-events.md) | Stable HMAC for Sentry `user.id`, with its own secret | Accepted |
-| [0019](0019-release-pipeline-and-supply-chain.md) | Draft releases from a release branch, static binaries and attested images on GHCR | Proposed |
+| [0019](0019-release-pipeline-and-supply-chain.md) | Draft releases from a release branch, static binaries and attested images on GHCR | Accepted |
 | [0020](0020-postgresql-18-only.md) | Support PostgreSQL 18 only | Accepted |
-| [0021](0021-kubernetes-and-openshift-via-kustomize.md) | Kubernetes and OpenShift via Kustomize, no Helm chart for now | Proposed |
+| [0021](0021-kubernetes-and-openshift-via-kustomize.md) | Kubernetes and OpenShift via Kustomize, no Helm chart for now | Accepted |
 | [0022](0022-test-coverage-with-codecov.md) | Test coverage on Codecov, gated so it never decreases | Accepted |
-| [0023](0023-existing-tests-change-only-with-approval.md) | Existing tests change only with a stated reason and a maintainer's approval | Proposed |
+| [0023](0023-existing-tests-change-only-with-approval.md) | Existing tests change only with a stated reason and a maintainer's approval | Accepted |
