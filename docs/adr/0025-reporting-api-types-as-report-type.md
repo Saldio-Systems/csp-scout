@@ -1,6 +1,6 @@
 # 0025. Integrity, COEP, COOP and Permissions-Policy reports as report types next to CSP
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-15
 
 ## Context
