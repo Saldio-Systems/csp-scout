@@ -1,6 +1,6 @@
 # 0019. Draft releases from a release branch, static binaries and attested images on GHCR
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-14
 
 ## Context

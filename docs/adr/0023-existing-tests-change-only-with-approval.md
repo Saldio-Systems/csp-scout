@@ -1,6 +1,6 @@
 # 0023. Existing tests change only with a stated reason and a maintainer's approval
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-15
 
 ## Context
