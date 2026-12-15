@@ -33,6 +33,7 @@ export function valueLabel(field: string, v: unknown): string {
   if (v === '' || v == null) return t('value.empty')
   if (field === 'blocked_kind') return KIND_LABEL[String(v)] ?? String(v)
   if (field === 'is_noise') return v ? t('common.yes') : t('common.no')
+  if (field === 'report_type' && has(`reportType.${v}`)) return t(`reportType.${v}`)
   if (field === 'disposition') return v === 'enforce' ? t('value.enforce') : v === 'report' ? t('value.report') : String(v)
   return String(v)
 }

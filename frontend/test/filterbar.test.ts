@@ -69,6 +69,16 @@ describe('FilterBar', () => {
     expect(conds()).toEqual([{ field: 'document_path', op: 'eq', value: '/checkout' }])
   })
 
+  it('offers every issue type in alert rules, also those without reports', async () => {
+    useFieldList().value = [{ name: 'report_type', label: 'Type', kind: 'text', pick: true, rollup: false }]
+    await mount([{ field: 'report_type', op: 'in', value: ['error'] }], { conds: [{ field: 'report_type', op: 'in', value: ['error'] }], only: ['report_type'] })
+    button(fieldLabel('report_type')).click()
+    await settle()
+    expect(byText('[role=option]', t('reportType.error')).getAttribute('aria-selected')).toBe('true')
+    expect(byText('[role=option]', t('reportType.feedback'))).toBeTruthy()
+    expect(byText('[role=option]', t('reportType.integrity'))).toBeTruthy()
+  })
+
   it('picks values from the facets of the current scope', async () => {
     await mount([{ field: 'blocked_host', op: 'in', value: ['a.example'] }])
     button(fieldLabel('blocked_host')).click()

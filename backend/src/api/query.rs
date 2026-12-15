@@ -82,15 +82,14 @@ pub const FIELDS: &[FieldDef] = &[
     f("sample", "Script sample", false, Kind::Text, false),
     f("user_agent", "User agent", false, Kind::Text, false),
     f("format", "Report format", false, Kind::Text, true),
+    // Not a rollup dimension: a type filter reads raw reports (ADR 0025).
+    f("report_type", "Report type", false, Kind::Text, true),
     f("status_code", "HTTP status", false, Kind::Int, true),
     f("issue_id", "Issue", false, Kind::Int, false),
 ];
 
 /// Issue columns without a report column: only alert rules on issue events use them.
-pub const ISSUE_ONLY_FIELDS: &[FieldDef] = &[
-    f("report_type", "Issue type", false, Kind::Text, false),
-    f("level", "Level", false, Kind::Text, false),
-];
+pub const ISSUE_ONLY_FIELDS: &[FieldDef] = &[f("level", "Level", false, Kind::Text, false)];
 
 /// Sentry logs (#19): hot columns of `logs`; attributes are addressed as `attr.<key>`.
 /// `rollup`: present in `log_rollup_minute`.
@@ -1058,7 +1057,7 @@ fn default_page() -> i64 {
     100
 }
 
-const LIST_COLUMNS: &str = "id, received_at, directive, blocked_kind, blocked_host, blocked_uri, document_host,
+const LIST_COLUMNS: &str = "id, received_at, report_type, directive, blocked_kind, blocked_host, blocked_uri, document_host,
     document_path, source_file, disposition, browser, browser_version, os, device, env, release, is_noise,
     issue_id, sample";
 
@@ -1066,6 +1065,7 @@ const LIST_COLUMNS: &str = "id, received_at, directive, blocked_kind, blocked_ho
 pub struct ReportRow {
     id: i64,
     received_at: DateTime<Utc>,
+    report_type: String,
     directive: String,
     blocked_kind: String,
     blocked_host: String,
@@ -1130,7 +1130,8 @@ pub async fn report_detail(
         "SELECT r.id, r.project_id, r.issue_id, r.received_at, r.format, r.disposition, r.directive, r.blocked_kind,
                 r.blocked_host, r.blocked_uri, r.document_host, r.document_path, r.referrer, r.source_file, r.line_no,
                 r.column_no, r.sample, r.status_code, r.user_agent, r.browser, r.browser_version, r.os, r.device,
-                r.language, r.age_ms, r.env, r.release, r.tags, r.is_noise, r.raw, p.policy, i.status, r.reporter
+                r.language, r.age_ms, r.env, r.release, r.tags, r.is_noise, r.raw, p.policy, i.status, r.reporter,
+                r.report_type
          FROM reports r
          LEFT JOIN policies p ON p.project_id = r.project_id AND p.hash = r.policy_hash
          LEFT JOIN issues i ON i.id = r.issue_id
@@ -1158,6 +1159,7 @@ pub async fn report_detail(
         "policy": row.get::<Option<String>, _>(30), "issue_status": row.get::<Option<String>, _>(31),
         // Short, day-scoped visitor id: enough to see "same visitor", useless for tracking.
         "reporter": reporter.map(|r| crate::ingest::hex(&r[..4])),
+        "report_type": row.get::<String, _>(33),
     })))
 }
 
@@ -1195,12 +1197,13 @@ pub async fn export_reports(
             .into_response());
     }
     let mut out = String::from(
-        "id,received_at,directive,blocked_kind,blocked_host,blocked_uri,document_host,document_path,source_file,disposition,browser,browser_version,os,device,env,release,is_noise,issue_id,sample\n",
+        "id,received_at,report_type,directive,blocked_kind,blocked_host,blocked_uri,document_host,document_path,source_file,disposition,browser,browser_version,os,device,env,release,is_noise,issue_id,sample\n",
     );
     for r in rows {
         let cells = [
             r.id.to_string(),
             r.received_at.to_rfc3339(),
+            r.report_type,
             r.directive,
             r.blocked_kind,
             r.blocked_host,

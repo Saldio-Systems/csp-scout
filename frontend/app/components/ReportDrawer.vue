@@ -25,7 +25,7 @@ const rows = computed(() => {
   if (!x) return []
   return [
     [t('report.received'), dateTime(x.received_at)],
-    [t('field.directive'), x.directive, true],
+    [t(`violated.${x.report_type}`), x.directive, true],
     [t('report.blocked'), x.blocked_uri || KIND_LABEL[x.blocked_kind] || x.blocked_kind, true],
     [t('report.kind'), KIND_LABEL[x.blocked_kind] ?? x.blocked_kind],
     [t('report.page'), `${x.document_host}${x.document_path}`, true],
@@ -60,6 +60,7 @@ async function similar() {
       <div v-else-if="!r" class="space-y-3"><USkeleton v-for="i in 8" :key="i" class="h-5" /></div>
       <div v-else class="space-y-6">
         <div class="flex flex-wrap gap-2">
+          <UBadge :label="t(`reportType.${r.report_type}`)" color="neutral" variant="outline" />
           <UBadge :label="r.disposition === 'enforce' ? t('report.enforced') : t('report.reportedOnly')" :color="r.disposition === 'enforce' ? 'error' : 'warning'" variant="subtle" />
           <UBadge v-if="r.is_noise" :label="t('field.is_noise')" color="neutral" variant="subtle" />
           <UBadge v-if="r.issue_status" :label="t('report.issue', { status: STATUS[r.issue_status]?.label ?? r.issue_status })" :color="STATUS[r.issue_status]?.color" variant="subtle" />

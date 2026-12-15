@@ -121,7 +121,12 @@ const de: typeof en = {
   },
   level: { fatal: 'Fatal', error: 'Fehler', warning: 'Warnung', info: 'Info', debug: 'Debug', trace: 'Trace' },
   priority: { high: 'Hoch', medium: 'Mittel', low: 'Tief' },
-  reportType: { csp: 'CSP', error: 'Fehler', feedback: 'Feedback' },
+  reportType: {
+    csp: 'CSP', integrity: 'Integrität (SRI)', coep: 'COEP', coop: 'COOP', 'permissions-policy': 'Permissions-Policy',
+    error: 'Fehler', feedback: 'Feedback',
+  },
+  /** Was ein Bericht des jeweiligen Typs als verletzt meldet (Spalte `directive`). */
+  violated: { csp: 'Direktive', integrity: 'Ziel', coep: 'COEP-Typ', coop: 'COOP-Typ', 'permissions-policy': 'Feature' },
   kind: {
     inline: 'Inline-Code',
     self: 'Eigener Origin',
@@ -155,7 +160,7 @@ const de: typeof en = {
     format: 'Report-Format',
     status_code: 'HTTP-Status',
     issue_id: 'Issue',
-    report_type: 'Issue-Typ',
+    report_type: 'Typ',
     level: 'Level',
     environment: 'Umgebung',
     template: 'Nachrichtenvorlage',

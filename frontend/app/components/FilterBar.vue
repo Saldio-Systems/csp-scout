@@ -93,7 +93,9 @@ async function loadFacets() {
     const r = await api<TopRow[]>(`${props.logs ? '/api/logs/facets/' : '/api/facets/'}${encodeURIComponent(fieldName.value)}`, {
       body: { ...body.value, ...(props.conds && { filter: { and: conds.value } }), q: search.value || undefined, limit: 50 },
     })
-    if (mine === facetSeq) facets.value = r
+    // Alert rules on issues may name types that have no reports (error, feedback).
+    const missing = props.only && fieldName.value === 'report_type' ? REPORT_TYPES.filter((v) => !r.some((f) => f.value === v)) : []
+    if (mine === facetSeq) facets.value = [...r, ...missing.map((value) => ({ value, count: 0 }))]
   } catch {
     if (mine === facetSeq) facets.value = []
   } finally {

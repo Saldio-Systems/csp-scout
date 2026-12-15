@@ -36,7 +36,7 @@ export interface TopRow { value: string; count: number; reporters?: number }
 export interface NewValue { field: string; value: string; first_seen: string; last_seen: string; count: number }
 
 export interface ReportRow {
-  id: number; received_at: string; directive: string; blocked_kind: string; blocked_host: string; blocked_uri: string
+  id: number; received_at: string; report_type: ReportType; directive: string; blocked_kind: string; blocked_host: string; blocked_uri: string
   document_host: string; document_path: string; source_file: string; disposition: string; browser: string
   browser_version: string; os: string; device: string; env: string; release: string; is_noise: boolean
   issue_id: number | null; sample: string | null
@@ -48,7 +48,7 @@ export interface ReportDetail extends ReportRow {
 }
 
 export type IssueStatus = 'new' | 'investigating' | 'resolved' | 'archived' | 'regressed'
-export type ReportType = 'csp' | 'error' | 'feedback'
+export type ReportType = 'csp' | 'integrity' | 'coep' | 'coop' | 'permissions-policy' | 'error' | 'feedback'
 export type Level = 'fatal' | 'error' | 'warning' | 'info' | 'debug'
 export type Priority = 'high' | 'medium' | 'low'
 export interface Issue {

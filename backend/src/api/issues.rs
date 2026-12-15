@@ -19,7 +19,20 @@ use sqlx::{Postgres, QueryBuilder, Row};
 use std::collections::{BTreeMap, HashMap};
 
 const STATUSES: &[&str] = &["new", "investigating", "resolved", "archived", "regressed"];
-const REPORT_TYPES: &[&str] = &["csp", "error", "feedback"];
+const REPORT_TYPES: &[&str] = &[
+    "csp",
+    "integrity",
+    "coep",
+    "coop",
+    "permissions-policy",
+    "error",
+    "feedback",
+];
+
+/// Error and feedback issues have Sentry events; every other type has reports (ADR 0025).
+fn is_sentry(report_type: &str) -> bool {
+    matches!(report_type, "error" | "feedback")
+}
 const LEVELS: &[&str] = &["fatal", "error", "warning", "info", "debug"];
 const PRIORITIES: &[&str] = &["high", "medium", "low"];
 
@@ -28,7 +41,7 @@ pub struct ListReq {
     project: i64,
     #[serde(default)]
     status: Vec<String>,
-    /// csp, error or feedback; all types when missing.
+    /// One of `REPORT_TYPES`; all types when missing.
     #[serde(default)]
     report_type: Option<String>,
     #[serde(default)]
@@ -144,7 +157,7 @@ async fn reporter_counts(s: &AppState, rows: &[(i64, bool)]) -> ApiResult<HashMa
 async fn with_reporters(s: &AppState, rows: &mut [IssueRow]) -> ApiResult<()> {
     let keys: Vec<(i64, bool)> = rows
         .iter()
-        .map(|i| (i.id, i.report_type != "csp"))
+        .map(|i| (i.id, is_sentry(&i.report_type)))
         .collect();
     let counts = reporter_counts(s, &keys).await?;
     for row in rows {
@@ -195,7 +208,8 @@ pub async fn list(
         q.push(" AND assignee_id = ").push_bind(auth.user_id);
     }
     if r.hide_noise {
-        q.push(" AND (report_type <> 'csp' OR blocked_kind <> 'extension')");
+        // Sentry issues have no blocked_kind.
+        q.push(" AND blocked_kind <> 'extension'");
     }
     if let Some(since) = r.since {
         q.push(" AND last_seen >= ").push_bind(since);
@@ -263,8 +277,7 @@ pub async fn detail(
     .await?
     .ok_or_else(ApiError::not_found)?;
     with_reporters(&s, std::slice::from_mut(&mut issue)).await?;
-    // Error and feedback issues have Sentry events, CSP issues have reports.
-    let sentry = issue.report_type != "csp";
+    let sentry = is_sentry(&issue.report_type);
     let table = if sentry { "events" } else { "reports" };
 
     // Hourly history of the last 14 days (or since first seen).

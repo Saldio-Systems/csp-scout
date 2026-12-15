@@ -42,6 +42,8 @@ const i = computed(() => d.value?.issue)
 const title = computed(() => i.value?.title ?? '')
 const isError = computed(() => i.value?.report_type === 'error')
 const isFeedback = computed(() => i.value?.report_type === 'feedback')
+/** CSP, integrity, COEP, COOP, Permissions-Policy: the issue has reports, not Sentry events. */
+const fromReports = computed(() => !!i.value && !isSentry(i.value.report_type))
 const fb = computed(() => (isFeedback.value ? d.value?.latest_event?.feedback : undefined))
 
 async function change(body: Record<string, unknown>, done: string) {
@@ -199,7 +201,7 @@ const lists = computed(() => d.value ? [
         />
         <div class="grid grid-cols-2 gap-3 md:grid-cols-4">
           <KpiCard :label="t('issues.count')" icon="i-lucide-activity" :value="i!.report_count" />
-          <KpiCard :label="t('issues.visitors')" icon="i-lucide-users" :value="i!.reporters" :hint="i!.report_type === 'csp' ? t('issue.visitorsHint') : t('issue.usersHint')" />
+          <KpiCard :label="t('issues.visitors')" icon="i-lucide-users" :value="i!.reporters" :hint="fromReports ? t('issue.visitorsHint') : t('issue.usersHint')" />
           <div class="rounded-lg border border-default p-4"><p class="text-sm text-muted">{{ t('issues.firstSeen') }}</p><p class="mt-1 font-medium">{{ dateTime(i!.first_seen) }}</p></div>
           <div class="rounded-lg border border-default p-4"><p class="text-sm text-muted">{{ t('issues.lastSeen') }}</p><p class="mt-1 font-medium">{{ ago(i!.last_seen) }}</p></div>
         </div>
@@ -267,11 +269,11 @@ const lists = computed(() => d.value ? [
         </section>
 
         <Panel v-if="!isFeedback" :title="t('issue.history')" :empty="!d.history.length">
-          <template v-if="i!.report_type === 'csp'" #actions><UButton :label="t('issue.allReports')" icon="i-lucide-list-filter" size="xs" color="neutral" variant="ghost" @click="showReports" /></template>
+          <template v-if="fromReports" #actions><UButton :label="t('issue.allReports')" icon="i-lucide-list-filter" size="xs" color="neutral" variant="ghost" @click="showReports" /></template>
           <ChartBase :option="history" height="160px" :label="t('issue.historyLabel')" />
         </Panel>
 
-        <div v-if="i!.report_type === 'csp'" class="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+        <div v-if="fromReports" class="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
           <Panel v-for="l in lists" :key="l.title" :title="l.title" :empty="!l.rows.length" empty-text="–">
             <ul class="space-y-1 text-sm">
               <li v-for="r in l.rows" :key="r.value" class="flex gap-2">
@@ -282,7 +284,7 @@ const lists = computed(() => d.value ? [
           </Panel>
         </div>
 
-        <Panel v-if="i!.report_type === 'csp'" :title="t('issue.latestReports')" :empty="!d.samples.length">
+        <Panel v-if="fromReports" :title="t('issue.latestReports')" :empty="!d.samples.length">
           <ul class="divide-y divide-default">
             <li v-for="s in d.samples" :key="s.id">
               <button type="button" class="flex w-full flex-wrap items-baseline gap-x-3 gap-y-1 py-2 text-left text-sm hover:bg-elevated" @click="openId = s.id">

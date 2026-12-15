@@ -87,6 +87,10 @@ const columns: TableColumn<ReportRow>[] = [
       color: row.original.disposition === 'enforce' ? 'error' : 'warning',
     }),
   },
+  {
+    accessorKey: 'report_type', header: t('field.report_type'),
+    cell: ({ row }) => h(UBadge, { label: t(`reportType.${row.original.report_type}`), size: 'sm', color: 'neutral', variant: 'outline' }),
+  },
   { accessorKey: 'directive', header: t('field.directive'), cell: ({ row }) => h('span', { class: 'mono' }, row.original.directive) },
   {
     accessorKey: 'blocked_host', header: t('report.blocked'),

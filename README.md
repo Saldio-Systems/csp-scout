@@ -86,6 +86,29 @@ Content-Security-Policy-Report-Only: default-src 'self'; script-src 'self' 'repo
 
 Accepted are `application/csp-report` (report-uri), `application/reports+json` (Reporting API) and `application/json`, up to 256 KB and 100 reports per request. The response is `204`, also for reports that are discarded because of `allowed_hosts`.
 
+### Other report types
+
+The same endpoint also takes these Reporting API types. Each one becomes an issue of its own type, and the explorer, the issue list and alert rules can filter by `report_type`:
+
+| `report_type` | Header | What it reports | Browsers |
+|---|---|---|---|
+| `integrity` | `Integrity-Policy` / `Integrity-Policy-Report-Only` | Scripts loaded without an SRI `integrity` attribute (PCI DSS 6.4.3) | Chrome/Edge 138+, Firefox partly |
+| `coep` | `Cross-Origin-Embedder-Policy(-Report-Only)` | Cross-origin resources without CORP or CORS | Chromium, Safari |
+| `coop` | `Cross-Origin-Opener-Policy(-Report-Only)` | Navigations and `window.opener` access across the isolation boundary | Chromium, Safari |
+| `permissions-policy` | `Permissions-Policy` | Code that uses a blocked feature (`camera`, `payment`, `geolocation`, …) | Chromium |
+
+All of them report to an endpoint named in `Reporting-Endpoints`:
+
+```
+Reporting-Endpoints: csp="https://cspscout.example.org/r/<key>", default="https://cspscout.example.org/r/<key>"
+Integrity-Policy-Report-Only: blocked-destinations=(script), endpoints=(csp)
+Cross-Origin-Embedder-Policy-Report-Only: require-corp; report-to="csp"
+Cross-Origin-Opener-Policy-Report-Only: same-origin; report-to="csp"
+Permissions-Policy: camera=();report-to=csp, geolocation=(), payment=(self)
+```
+
+Permissions-Policy features without `report-to` report to the endpoint named `default`. Other types (`deprecation`, `intervention`, `crash`) are ignored; the response is still `204`. The decision is in [ADR 0025](docs/adr/0025-reporting-api-types-as-report-type.md).
+
 Privacy: query strings, credentials and fragments are removed from all stored URLs (`KEEP_QUERY_STRINGS=true` keeps query strings). IP addresses are never stored, only `HMAC(secret key, day, IP)`. The same visitor can be counted within one UTC day, but not across days.
 
 ## Sentry SDKs
