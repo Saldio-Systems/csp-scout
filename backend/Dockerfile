@@ -22,5 +22,6 @@ COPY --from=build /cspscout /usr/local/bin/cspscout
 COPY --from=build --chown=65532:65532 /blobs /data/blobs
 ENV BIND_ADDR=0.0.0.0:8080 LOG_FORMAT=json
 EXPOSE 8080
-USER nonroot
+# Numeric (= nonroot), so Kubernetes can verify runAsNonRoot.
+USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/cspscout"]

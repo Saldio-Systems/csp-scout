@@ -54,6 +54,8 @@ docker compose up -d --build   # or: podman compose up -d --build
 
 On startup the backend waits for the database and Valkey by itself, retrying with backoff and logging the cause. It then applies the migrations.
 
+For production (TLS, releases, Kubernetes): [docs/deployment.md](docs/deployment.md).
+
 With [just](https://just.systems): `just up`, `just logs backend`, `just down`.
 For Podman: `just compose="podman compose" up`.
 
@@ -205,63 +207,9 @@ report-uri https://cspscout.example.org/r/<key>?env=prod&release=1.4.2&team=shop
 
 The UI is served with a strict CSP: `script-src 'self'` plus hashes of the few inline scripts, computed at build time. It reports violations to the built-in project **CSPScout UI** (key `cspscout-ui-reports`). To turn this off, revoke that key under *Settings → Projects*.
 
-## Production
+## Deployment
 
-```sh
-mkdir -p deploy/certs   # fullchain.pem + privkey.pem, e.g. from certbot
-docker compose -f compose.yaml -f deploy/compose.prod.yaml up -d --build
-```
-
-Envoy terminates TLS (TLS 1.2+, HTTP/2), redirects port 80 to HTTPS and sets HSTS. Renewed certificates are picked up without a restart. All containers run as non-root with a read-only file system.
-
-Monitoring: `GET /metrics` (Prometheus format) on the backend, port 8080. It is only reachable inside the container network; Envoy does not forward it. Key metrics: `cspscout_queue_depth`, `cspscout_reports_dropped_total`, `cspscout_write_errors_total`.
-
-Throughput: reports are written by `INGEST_WRITERS` parallel writers (default 4, one database connection each). Each writer owns a share of the issues, so they never wait on each other's rows. Raise it if `cspscout_queue_depth` stays high while the database still has CPU to spare. Dashboard queries run in their own pool with a 30 s `statement_timeout` (answered with 503), so they can never stall intake. Visitor and issue counts are HyperLogLog estimates in Valkey (about 1 % error); filtered views count them on the raw reports.
-
-### Run a release
-
-Every release publishes images for amd64 and arm64 on GHCR, tagged `X.Y.Z`, `X.Y` and `latest`. Pin `X.Y.Z` or the digest:
-
-```sh
-export IMAGE_PREFIX=ghcr.io/saldio-systems/csp-scout IMAGE_TAG=0.1.0
-docker compose -f compose.yaml -f deploy/compose.prod.yaml pull
-docker compose -f compose.yaml -f deploy/compose.prod.yaml up -d --no-build
-```
-
-The [GitHub Release](https://github.com/Saldio-Systems/csp-scout/releases) also has static Linux binaries (`cspscout-vX.Y.Z-{x86_64,aarch64}-unknown-linux-musl.tar.gz`, no dependencies) and the built UI (`cspscout-frontend-vX.Y.Z.tar.gz`, with its nginx config). Each file has an SPDX SBOM next to it. To verify a download and an image:
-
-```sh
-sha256sum -c SHA256SUMS --ignore-missing
-gh attestation verify cspscout-v0.1.0-x86_64-unknown-linux-musl.tar.gz -R Saldio-Systems/csp-scout
-gh attestation verify oci://ghcr.io/saldio-systems/csp-scout-backend:0.1.0 -R Saldio-Systems/csp-scout
-docker buildx imagetools inspect ghcr.io/saldio-systems/csp-scout-backend:0.1.0 --format '{{ json .SBOM }}'
-```
-
-The container images are the recommended way to run in production.
-
-How releases are made, and how to cut one: [docs/releasing.md](docs/releasing.md).
-
-### Retention
-
-Configurable under *Settings → General*. Defaults: raw data 30 days, hourly rollups 13 months. Minute rollups are kept for 8 days. Deletion runs hourly in small steps under an advisory lock, so several backend instances are fine.
-
-### Backup and restore
-
-```sh
-# Backup (runs while the system is live, consistent)
-docker compose exec -T db pg_dump -U cspscout -Fc cspscout > cspscout-$(date +%F).dump
-
-# Restore into an empty database
-docker compose stop backend
-docker compose exec -T db pg_restore -U cspscout -d cspscout --clean --if-exists < cspscout-2026-12-11.dump
-docker compose start backend
-```
-
-Valkey holds only login locks, rate limits and caches, so it needs no backup. Sessions live in the database. Uploaded source maps live in the blob store (`blob-data` volume or S3): back it up with the database, or upload the maps again after a restore.
-
-### Upgrade
-
-Pull or build the new images and restart. Migrations run automatically on startup and only move forward. Take a backup first.
+How to run CSP Scout in production, with Compose on a server, without containers, or on Kubernetes and OpenShift, and how to back it up and upgrade it: [docs/deployment.md](docs/deployment.md).
 
 ## Load and demo data
 

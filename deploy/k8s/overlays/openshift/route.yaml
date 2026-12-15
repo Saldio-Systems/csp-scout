@@ -1,0 +1,12 @@
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: cspscout
+spec:
+  # Leave host out to get the cluster's default name (cspscout-<project>.apps...).
+  host: cspscout.example.org
+  to: { kind: Service, name: envoy }
+  port: { targetPort: http }
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect

@@ -1,0 +1,51 @@
+# CSP Scout without database and Valkey: backend, frontend and Envoy.
+# Deploy an overlay (overlays/kubernetes or overlays/openshift), not this base. Guide: docs/deployment.md.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+labels:
+  - pairs: { app.kubernetes.io/part-of: cspscout }
+
+resources:
+  - backend.yaml
+  - frontend.yaml
+  - envoy.yaml
+  - networkpolicy.yaml
+
+images:
+  # Pin a release: X.Y.Z or a digest (docs/deployment.md, "Images and releases").
+  - name: cspscout-backend
+    newName: ghcr.io/saldio-systems/csp-scout-backend
+    newTag: latest
+  - name: cspscout-frontend
+    newName: ghcr.io/saldio-systems/csp-scout-frontend
+    newTag: latest
+  - name: envoy
+    newName: docker.io/envoyproxy/envoy
+    newTag: distroless-v1.40-latest
+
+configMapGenerator:
+  # Non-secret backend settings, as in compose.yaml and .env.example. Change them in the overlay
+  # (configMapGenerator with behavior: merge). Secrets come from the Secret "cspscout".
+  - name: cspscout-config
+    literals:
+      - LOG_LEVEL=info
+      - LOG_FORMAT=json
+      - PGHOST=postgres
+      - PGPORT=5432
+      - PGUSER=cspscout
+      - PGDATABASE=cspscout
+      - PGSSLMODE=prefer
+      - VALKEY_URL=redis://valkey:6379
+      - KEEP_QUERY_STRINGS=false
+      - RATE_LIMIT_IP=600
+      - RATE_LIMIT_KEY=300000
+      - RATE_LIMIT_SENTRY=60000
+      - INGEST_WRITERS=4
+      - ALERT_MAX_PER_HOUR=30
+      - PUBLIC_URL=
+      - COOKIE_SECURE=true
+      - BLOB_DIR=/data/blobs
+  - name: envoy-config
+    files:
+      - envoy.yaml=envoy-config.yaml

@@ -1,0 +1,83 @@
+# Envoy in Kubernetes/OpenShift: copy of deploy/envoy/envoy.yaml, keep both in step.
+# Differences: an Ingress or Route terminates TLS in front of Envoy, so the client address comes from
+# its X-Forwarded-For (one trusted hop), and Envoy sets HSTS like envoy.prod.yaml.
+admin:
+  address:
+    socket_address: { address: 127.0.0.1, port_value: 9901 }
+
+overload_manager:
+  resource_monitors:
+    - name: envoy.resource_monitors.global_downstream_max_connections
+      typed_config:
+        "@type": type.googleapis.com/envoy.extensions.resource_monitors.downstream_connections.v3.DownstreamConnectionsConfig
+        max_active_downstream_connections: 50000
+
+static_resources:
+  listeners:
+    - name: http
+      address:
+        socket_address: { address: 0.0.0.0, port_value: 8080 }
+      filter_chains:
+        - filters:
+            - name: envoy.filters.network.http_connection_manager
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                stat_prefix: ingress
+                # The Ingress/Route appends the client address as the last X-Forwarded-For entry.
+                # Envoy must not append its peer (the router pod): the backend reads the last entry.
+                use_remote_address: true
+                xff_num_trusted_hops: 1
+                skip_xff_append: true
+                normalize_path: true
+                merge_slashes: true
+                path_with_escaped_slashes_action: REJECT_REQUEST
+                server_header_transformation: PASS_THROUGH
+                common_http_protocol_options:
+                  headers_with_underscores_action: REJECT_REQUEST
+                access_log:
+                  - name: envoy.access_loggers.stdout
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog
+                route_config:
+                  name: routes
+                  # Don't reveal upstream software (nginx) to clients.
+                  response_headers_to_remove: ["server"]
+                  response_headers_to_add:
+                    - header: { key: Strict-Transport-Security, value: "max-age=63072000; includeSubDomains" }
+                      append_action: OVERWRITE_IF_EXISTS_OR_ADD
+                  virtual_hosts:
+                    - name: cspscout
+                      domains: ["*"]
+                      routes:
+                        # Live stream (SSE): no overall timeout; the backend sends a keep-alive every 15 s.
+                        - match: { path: "/api/stream" }
+                          route: { cluster: backend, timeout: 0s, idle_timeout: 60s }
+                        - match: { prefix: "/api/" }
+                          route: { cluster: backend }
+                        - match: { prefix: "/r/" }
+                          route: { cluster: backend }
+                        - match: { prefix: "/" }
+                          route: { cluster: frontend }
+                http_filters:
+                  - name: envoy.filters.http.router
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+                      suppress_envoy_headers: true
+
+  clusters:
+    - name: backend
+      type: STRICT_DNS
+      connect_timeout: 2s
+      load_assignment:
+        cluster_name: backend
+        endpoints:
+          - lb_endpoints:
+              - endpoint: { address: { socket_address: { address: backend, port_value: 8080 } } }
+    - name: frontend
+      type: STRICT_DNS
+      connect_timeout: 2s
+      load_assignment:
+        cluster_name: frontend
+        endpoints:
+          - lb_endpoints:
+              - endpoint: { address: { socket_address: { address: frontend, port_value: 8080 } } }

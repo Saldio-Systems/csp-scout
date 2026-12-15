@@ -8,6 +8,7 @@ on:
       - "frontend/**"
       - "compose.yaml" # images job builds it
       - ".env.example" # images job copies it
+      - "deploy/k8s/**"
       - ".github/workflows/ci.yml"
   pull_request:
     paths:
@@ -15,6 +16,7 @@ on:
       - "frontend/**"
       - "compose.yaml" # images job builds it
       - ".env.example" # images job copies it
+      - "deploy/k8s/**"
       - ".github/workflows/ci.yml"
 
 permissions:
@@ -96,3 +98,11 @@ jobs:
       - run: cp .env.example .env && sed -i "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=ci-only/" .env
       - run: docker compose config --quiet
       - run: docker compose build
+
+  k8s:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # kubectl is preinstalled on the runner; this catches manifests Kustomize cannot build.
+      - run: |
+          for o in kubernetes openshift; do kubectl kustomize "deploy/k8s/overlays/$o" > /dev/null; done

@@ -1,0 +1,34 @@
+# OpenShift under the default restricted-v2 SCC, exposed with a Route. Guide: docs/deployment.md.
+#   oc new-project cspscout
+#   oc create secret generic cspscout --from-literal=PGPASSWORD=... (see the guide)
+#   oc apply -k deploy/k8s/overlays/openshift
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../base
+  - route.yaml
+
+components:
+  # Remove for an external PostgreSQL and Valkey, and set PGHOST/VALKEY_URL below.
+  - ../../components/in-cluster-db
+
+configMapGenerator:
+  - name: cspscout-config
+    behavior: merge
+    literals:
+      - PUBLIC_URL=https://cspscout.example.org
+
+# restricted-v2 assigns an arbitrary UID and the fsGroup from the project's range and
+# rejects fixed ones. All images start that way.
+patches:
+  - target: { kind: Deployment, name: backend }
+    patch: |-
+      - op: remove
+        path: /spec/template/spec/securityContext/fsGroup
+  - target: { kind: StatefulSet, name: "postgres|valkey" }
+    patch: |-
+      - op: remove
+        path: /spec/template/spec/securityContext/runAsUser
+      - op: remove
+        path: /spec/template/spec/securityContext/fsGroup

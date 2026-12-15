@@ -1,0 +1,9 @@
+# Optional PostgreSQL and Valkey in the cluster. For an external database or Valkey, leave this
+# component out of the overlay and set PGHOST/PGSSLMODE and VALKEY_URL there (docs/deployment.md).
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+resources:
+  - postgres.yaml
+  - valkey.yaml
+  - networkpolicy.yaml
