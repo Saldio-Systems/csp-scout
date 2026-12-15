@@ -23,7 +23,7 @@ An ADR records one architecture decision: the context that forced it, what we de
 | [0007](0007-forward-only-embedded-sql-migrations.md) | Forward-only SQL migrations embedded in the binary | Accepted |
 | [0008](0008-hand-written-frontend-api-types.md) | Hand-written frontend API types instead of a generated client | Accepted |
 | [0009](0009-own-i18n-composable.md) | Own small i18n helper instead of @nuxtjs/i18n | Accepted |
-| [0010](0010-alerting-integrations-rules-and-outbox.md) | Alerting: integrations, alert rules and a transactional outbox | Proposed |
+| [0010](0010-alerting-integrations-rules-and-outbox.md) | Alerting: integrations, alert rules and a transactional outbox | Accepted |
 | [0011](0011-sentry-envelope-ingest-in-the-same-binary.md) | Sentry envelope ingest in the same binary, with per-family queues | Accepted |
 | [0012](0012-blob-storage-via-object-store.md) | Store large binaries through `object_store`, on a local directory or S3 | Accepted |
 | [0013](0013-unified-issue-model-and-lifecycle.md) | One issue model for CSP and Sentry, error events in their own table | Accepted |
