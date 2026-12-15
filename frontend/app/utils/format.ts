@@ -53,6 +53,16 @@ export const LEVEL: Record<string, { label: string; color: 'error' | 'warning' |
   debug: { label: t('level.debug'), color: 'neutral' },
 }
 
+/** Sentry log levels, quietest first, with a chart color each. */
+export const LOG_LEVEL: Record<string, { label: string; color: 'error' | 'warning' | 'info' | 'neutral'; chart: string }> = {
+  trace: { label: t('level.trace'), color: 'neutral', chart: '#a1a1aa' },
+  debug: { label: t('level.debug'), color: 'neutral', chart: '#71717a' },
+  info: { label: t('level.info'), color: 'info', chart: '#0ea5e9' },
+  warn: { label: t('level.warning'), color: 'warning', chart: '#f59e0b' },
+  error: { label: t('level.error'), color: 'error', chart: '#f43f5e' },
+  fatal: { label: t('level.fatal'), color: 'error', chart: '#9f1239' },
+}
+
 export const PRIORITY: Record<string, string> = {
   high: t('priority.high'), medium: t('priority.medium'), low: t('priority.low'),
 }

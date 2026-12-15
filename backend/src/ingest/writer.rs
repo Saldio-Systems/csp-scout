@@ -26,6 +26,9 @@ pub struct Summary {
     pub new_issues: Vec<NewIssue>,
     /// Resolved issues that fired again in this batch.
     pub regressed_issues: Vec<NewIssue>,
+    /// Sentry logs written per project id, for the live tail.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub logs: BTreeMap<i64, u64>,
     /// (project, fingerprint) -> issue id, for the visitor estimates.
     #[serde(skip)]
     pub issue_ids: HashMap<(i64, Vec<u8>), i64>,

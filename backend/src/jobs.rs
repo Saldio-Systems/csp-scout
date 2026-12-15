@@ -84,6 +84,9 @@ pub async fn retention(db: &PgPool, blobs: &Blobs) -> Result<(), sqlx::Error> {
             now - TimeDelta::days(EVENT_RETENTION_DAYS),
         )
         .await?;
+        let logs_before = now - TimeDelta::days(settings.retention_logs_days);
+        let logs = delete_batched(&mut conn, "logs", "received_at", logs_before).await?
+            + delete_batched(&mut conn, "log_rollup_minute", "bucket", logs_before).await?;
         let sessions = sqlx::query("DELETE FROM sessions WHERE expires_at < $1")
             .bind(now)
             .execute(&mut *conn)
@@ -96,10 +99,11 @@ pub async fn retention(db: &PgPool, blobs: &Blobs) -> Result<(), sqlx::Error> {
             .await?
             .rows_affected();
         let artifacts = artifacts(&mut conn, blobs, now).await?;
-        if raw + minute + hour + events + sessions + deliveries + artifacts > 0 {
+        if raw + minute + hour + events + logs + sessions + deliveries + artifacts > 0 {
             tracing::info!(
                 raw,
                 events,
+                logs,
                 artifacts,
                 minute,
                 hour,
@@ -185,7 +189,7 @@ async fn artifacts(
 }
 
 /// Small steps with a pause, so ingest and dashboards keep running during the cleanup:
-/// reports and events by id in batches, rollups one hour of buckets at a time.
+/// reports, events and logs by id in batches, rollups one hour of buckets at a time.
 async fn delete_batched(
     conn: &mut PgConnection,
     table: &str,
@@ -194,7 +198,7 @@ async fn delete_batched(
 ) -> Result<u64, sqlx::Error> {
     let mut total = 0;
     loop {
-        let by_id = matches!(table, "reports" | "events");
+        let by_id = matches!(table, "reports" | "events" | "logs");
         let n = if by_id {
             let sql = format!(
                 "DELETE FROM {table} WHERE id IN (SELECT id FROM {table} WHERE {time} < $1 LIMIT {BATCH})"

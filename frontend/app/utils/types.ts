@@ -125,3 +125,14 @@ export interface EventRow {
   browser: string; os: string; message: string | null
 }
 export interface TagCount { key: string; total: number; values: { value: string; count: number }[] }
+
+/** A stored Sentry log (privacy level applied at ingest; attribute values are text). */
+export type LogLevel = 'trace' | 'debug' | 'info' | 'warn' | 'error' | 'fatal'
+export interface LogRow {
+  id: number; occurred_at: string; level: LogLevel; severity_number: number | null; body: string
+  template: string | null; trace_id: string | null; span_id: string | null; release: string; environment: string
+  attributes: Record<string, string>
+}
+export interface LogHistogram {
+  step: number; buckets: string[]; series: { name: LogLevel; data: number[] }[]; total: number[]; source: 'rollups' | 'logs'
+}

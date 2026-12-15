@@ -23,7 +23,7 @@ use tokio::sync::mpsc;
 /// Events waiting for processing. Each holds up to EVENT_LIMIT bytes, so the queue stays small.
 // shortcut: one processing task; a pool of them when symbolication makes CPU the limit.
 pub const QUEUE: usize = 256;
-/// Relay's limit for one event item.
+/// Relay's limit for one event item; the logs docs give the same for a log item.
 pub const EVENT_LIMIT: usize = 1024 * 1024;
 const BATCH: usize = 200;
 const CHUNK: usize = 500;
@@ -52,6 +52,13 @@ pub struct Queue {
 }
 
 impl Queue {
+    /// An empty queue of `QUEUE` items and its receiving end.
+    pub fn channel() -> (Queue, mpsc::Receiver<Raw>) {
+        let (tx, rx) = mpsc::channel(QUEUE);
+        let stats = Arc::new(Stats::default());
+        (Queue { tx, stats }, rx)
+    }
+
     pub fn push(&self, raw: Raw) -> Result<(), QueueFull> {
         if raw.payload.len() > EVENT_LIMIT {
             self.stats.dropped.fetch_add(1, Relaxed);
@@ -74,6 +81,7 @@ impl Queue {
     }
 }
 
+#[derive(Clone)]
 pub struct Config {
     pub strip_query: bool,
     pub user_secret: Vec<u8>,
@@ -86,11 +94,10 @@ pub fn spawn(
     blobs: Blobs,
     cfg: Config,
 ) -> (Queue, tokio::task::JoinHandle<()>) {
-    let (tx, rx) = mpsc::channel(QUEUE);
-    let stats = Arc::new(Stats::default());
+    let (queue, rx) = Queue::channel();
     let sym = Symbolicator::new(db.clone(), blobs);
-    let task = tokio::spawn(run(rx, db, valkey, sym, Arc::new(cfg), stats.clone()));
-    (Queue { tx, stats }, task)
+    let task = tokio::spawn(run(rx, db, valkey, sym, Arc::new(cfg), queue.stats.clone()));
+    (queue, task)
 }
 
 async fn run(

@@ -96,7 +96,7 @@ CSP Scout accepts the official Sentry SDKs (epic #1, protocol notes in [docs/sen
 Sentry.init({ dsn: "https://<key>@cspscout.example.org/<project id>" })
 ```
 
-Envelopes are authenticated, decompressed (`gzip`, `deflate`, `br`, `zstd`), rate-limited and answered as Sentry does. Error events become issues next to the CSP issues (grouping: [ADR 0016](docs/adr/0016-error-grouping-v1.md)). An error issue shows the exception chain with source lines, breadcrumbs, context, tag distribution and every event; logs, sessions and the other item types are accepted and dropped until their phase. SDK drop counts from `client_report` show up in `/metrics` (`cspscout_sentry_client_discarded_total`).
+Envelopes are authenticated, decompressed (`gzip`, `deflate`, `br`, `zstd`), rate-limited and answered as Sentry does. Error events become issues next to the CSP issues (grouping: [ADR 0016](docs/adr/0016-error-grouping-v1.md)). An error issue shows the exception chain with source lines, breadcrumbs, context, tag distribution and every event, and the logs of the same trace around it. Logs (`enableLogs: true`, `Sentry.logger.*`, `consoleLoggingIntegration`) have their own page: search in the message, filters on level, release, environment, trace and any attribute (`attr.<key>`), a histogram by level, live tail and CSV/JSON Lines export; they are kept 14 days (Settings → General). Sessions and the other item types are accepted and dropped until their phase. SDK drop counts from `client_report` show up in `/metrics` (`cspscout_sentry_client_discarded_total`).
 
 **Source maps.** Create an upload token under **Settings → Upload tokens** (analysts and admins; the token can only upload for its projects and read nothing, [ADR 0014](docs/adr/0014-project-scoped-upload-tokens.md)). Then, after a build with source maps:
 
@@ -112,7 +112,9 @@ CSP reports that go to Sentry today only change the host: `report-uri https://cs
 
 Limits: 10 MiB per envelope after decompression, `RATE_LIMIT_SENTRY` items per minute per key and data category (default 60 000; above: `429` with `Retry-After` and `X-Sentry-Rate-Limits`), and the per-visitor `RATE_LIMIT_IP` shared with `/r/`.
 
-Each project has a privacy level for Sentry data (admins only, audited, [ADR 0015](docs/adr/0015-per-project-privacy-levels.md)): `strict` (default) or `identified`.
+Each project has a privacy level for Sentry data (admins only, audited, [ADR 0015](docs/adr/0015-per-project-privacy-levels.md)): `strict` (default) or `identified`. For logs, `strict` replaces `user.*` attributes by a hash of `user.id`; at both levels network addresses, HTTP headers and attributes named like secrets (`password`, `token`, `cookie`, …) are dropped and URLs lose their query string. The message itself is stored as logged.
+
+`python scripts/loadgen/loadgen.py --key <key> --project <id> --logs 100 --rate 10` sends 1 000 logs/s; the measured ceiling is in [ADR 0017](docs/adr/0017-logs-spans-and-sessions-in-postgresql.md).
 
 ## Local development
 

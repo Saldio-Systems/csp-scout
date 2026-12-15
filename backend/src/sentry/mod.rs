@@ -1,13 +1,14 @@
 //! Sentry SDK endpoints (ADR 0011, protocol notes in `docs/sentry/README.md`).
 //!
 //! Auth, decompression, CORS, rate limits and responses as the SDKs expect them.
-//! Error events go through `pipeline` (#18), CSP reports sent to `/security/` through the
-//! normal CSP pipeline; other envelope items are counted and dropped until their phase
-//! stores them (logs: #19, …).
+//! Error events go through `pipeline` (#18), logs through `logs` (#19), CSP reports sent to
+//! `/security/` through the normal CSP pipeline; other envelope items are counted and dropped
+//! until their phase stores them (spans: #20, …).
 
 pub mod envelope;
 pub mod event;
 pub mod grouping;
+pub mod logs;
 pub mod pipeline;
 pub mod symbolicate;
 pub mod upload;
@@ -341,10 +342,12 @@ pub async fn envelope(
     if !limited.is_empty() {
         s.ingest.stats.rejected_rate.fetch_add(1, Relaxed);
     }
-    if !limited.contains(&"error") {
-        let events = env.items.iter().filter(|i| i.ty == "event");
-        if !queue_events(&s, &project, events.map(|i| i.payload)) {
-            limited.push("error");
+    for (ty, cat, queue) in [("event", "error", &s.errors), ("log", "log_item", &s.logs)] {
+        if !limited.contains(&cat) {
+            let items = env.items.iter().filter(|i| i.ty == ty);
+            if !enqueue(queue, &project, items.map(|i| i.payload)) {
+                limited.push(cat);
+            }
         }
     }
     respond(
@@ -381,16 +384,16 @@ pub async fn store(
     let mut limited = limited(&s, &reporter, &key, &BTreeMap::from([(cat, 1)])).await;
     if !limited.is_empty() {
         s.ingest.stats.rejected_rate.fetch_add(1, Relaxed);
-    } else if cat == "error" && !queue_events(&s, &project, [&body[..]].into_iter()) {
+    } else if cat == "error" && !enqueue(&s.errors, &project, [&body[..]].into_iter()) {
         limited.push("error");
     }
     respond(event_id(event.get("event_id")), 1, &limited, window_left())
 }
 
-/// Hands event payloads to the error pipeline. False when its queue is full, which the SDK
-/// learns as a rate limit for `error` (ADR 0011).
-fn queue_events<'a>(
-    s: &AppState,
+/// Hands item payloads to a pipeline (errors, logs). False when its queue is full, which the
+/// SDK learns as a rate limit for that category (ADR 0011).
+fn enqueue<'a>(
+    queue: &pipeline::Queue,
     project: &ingest::Project,
     payloads: impl Iterator<Item = &'a [u8]>,
 ) -> bool {
@@ -402,7 +405,7 @@ fn queue_events<'a>(
             received_at,
             payload: p.to_vec(),
         };
-        s.errors.push(raw).is_ok()
+        queue.push(raw).is_ok()
     })
 }
 

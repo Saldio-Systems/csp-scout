@@ -38,6 +38,8 @@ pub struct AppState {
     pub sentry: Arc<sentry::Stats>,
     /// Queue of the Sentry error pipeline (#18).
     pub errors: sentry::pipeline::Queue,
+    /// Queue of the Sentry log pipeline (#19).
+    pub logs: sentry::pipeline::Queue,
     /// Large binaries: source maps (ADR 0012).
     pub blobs: blob::Blobs,
     pub live: stream::Live,
@@ -99,15 +101,17 @@ async fn main() {
         })
         .collect();
     let blobs = blob::from_env();
+    let sentry_cfg = sentry::pipeline::Config {
+        strip_query: ingest.cfg.strip_query,
+        user_secret,
+    };
     let (errors, error_task) = sentry::pipeline::spawn(
         db.clone(),
         valkey.clone(),
         blobs.clone(),
-        sentry::pipeline::Config {
-            strip_query: ingest.cfg.strip_query,
-            user_secret,
-        },
+        sentry_cfg.clone(),
     );
+    let (logs, log_task) = sentry::logs::spawn(db.clone(), valkey.clone(), sentry_cfg);
     jobs::spawn(db.clone(), blobs.clone(), ingest.clone());
     let alerts = Arc::new(alerts::Config::from_env());
     alerts::dispatch::spawn(db.clone(), alerts.clone());
@@ -123,6 +127,7 @@ async fn main() {
         ingest,
         sentry: Arc::default(),
         errors,
+        logs,
         blobs,
         live,
         alerts,
@@ -138,7 +143,7 @@ async fn main() {
     // The router (and with it the queue senders) is gone: the writers store what is left and end.
     if tokio::time::timeout(
         Duration::from_secs(15),
-        futures_util::future::join_all(writers.into_iter().chain([error_task])),
+        futures_util::future::join_all(writers.into_iter().chain([error_task, log_task])),
     )
     .await
     .is_err()
@@ -319,6 +324,31 @@ async fn metrics(State(s): State<AppState>) -> ([(header::HeaderName, &'static s
         "# HELP cspscout_sentry_event_queue_depth Sentry error events waiting for processing\n# TYPE cspscout_sentry_event_queue_depth gauge\ncspscout_sentry_event_queue_depth {}\n",
         s.errors.depth()
     );
+    let lg = &s.logs.stats;
+    out += &c(
+        "cspscout_sentry_log_items_accepted_total",
+        "Sentry log envelope items queued for processing",
+        lg.accepted.load(Relaxed),
+    );
+    out += &c(
+        "cspscout_sentry_logs_written_total",
+        "Sentry logs stored",
+        lg.written.load(Relaxed),
+    );
+    out += &c(
+        "cspscout_sentry_log_items_dropped_total",
+        "Sentry log envelope items lost: queue full, too large, invalid or refused by the database",
+        lg.dropped.load(Relaxed),
+    );
+    out += &c(
+        "cspscout_sentry_log_write_errors_total",
+        "Failed Sentry log batch writes",
+        lg.write_errors.load(Relaxed),
+    );
+    out += &format!(
+        "# HELP cspscout_sentry_log_queue_depth Sentry log items waiting for processing\n# TYPE cspscout_sentry_log_queue_depth gauge\ncspscout_sentry_log_queue_depth {}\n",
+        s.logs.depth()
+    );
     out += &format!(
         "# HELP cspscout_queue_depth Reports waiting for the writer\n# TYPE cspscout_queue_depth gauge\ncspscout_queue_depth {}\n",
         s.ingest.queue_depth()
@@ -406,6 +436,14 @@ mod tests {
                 user_secret: b"test-user-secret".to_vec(),
             },
         );
+        let (logs, _) = sentry::logs::spawn(
+            db.clone(),
+            valkey.clone(),
+            sentry::pipeline::Config {
+                strip_query: true,
+                user_secret: b"test-user-secret".to_vec(),
+            },
+        );
         (
             AppState {
                 db,
@@ -413,6 +451,7 @@ mod tests {
                 ingest,
                 sentry: Arc::default(),
                 errors,
+                logs,
                 blobs,
                 live,
                 alerts: Arc::new(alerts::Config::new(
@@ -2796,5 +2835,304 @@ mod tests {
             .execute(&pool)
             .await;
         assert!(ok.is_ok(), "{ok:?}");
+    }
+
+    /// Logs (#19): the captured `Sentry.logger.*` and `consoleLoggingIntegration` envelopes go
+    /// through the envelope endpoint and come back from the logs API: list, search, filters,
+    /// histogram, pick lists, logs of a trace, export and retention.
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL and Valkey"]
+    async fn logs_end_to_end() {
+        let (db, valkey) = deps().await;
+        let (project, key) = new_project(&db).await;
+        let (identified, identified_key) = new_project(&db).await;
+        sqlx::query("UPDATE projects SET privacy_level = 'identified' WHERE id = $1")
+            .bind(identified)
+            .execute(&db)
+            .await
+            .unwrap();
+        let (st, _rx) = state(db.clone(), valkey.clone());
+        let blobs = st.blobs.clone();
+        let addr = spawn(st).await;
+        let (viewer, pw) = new_user(&db, "viewer", false).await;
+        let cookie = login(addr, &viewer, &pw).await.cookie();
+        let logger: &[u8] = include_bytes!("../tests/fixtures/sentry-browser-logs.envelope");
+        let console: &[u8] =
+            include_bytes!("../tests/fixtures/sentry-browser-console-logs.envelope");
+        let browser = [
+            ("Content-Type", "text/plain;charset=UTF-8"),
+            ("Content-Encoding", "gzip"),
+        ];
+        // The fixtures carry the time they were captured; retention would see them age.
+        let fresh = |raw: &[u8]| -> Vec<u8> {
+            let mut lines: Vec<String> = std::str::from_utf8(raw)
+                .unwrap()
+                .lines()
+                .map(str::to_owned)
+                .collect();
+            let mut payload: Value = serde_json::from_str(&lines[2]).unwrap();
+            let now = chrono::Utc::now().timestamp_micros() as f64 / 1e6;
+            let first = payload["items"][0]["timestamp"].as_f64().unwrap();
+            for l in payload["items"].as_array_mut().unwrap() {
+                let t = l["timestamp"].as_f64().unwrap();
+                l["timestamp"] = json!(now - 30.0 + (t - first));
+            }
+            lines[2] = payload.to_string();
+            lines.join("\n").into_bytes()
+        };
+        for (p, k, body) in [
+            (project, &key, logger),
+            (project, &key, console),
+            (identified, &identified_key, logger),
+        ] {
+            let path = format!("/api/{p}/envelope/?sentry_key={k}");
+            let r = send(addr, "POST", &path, &browser, &gzip(&fresh(body))[..]).await;
+            assert_eq!(r.status, 200, "{}", r.body);
+        }
+        let sql = "SELECT count(*) FROM logs WHERE project_id = $1";
+        assert_eq!(wait_for(&db, sql, project, 9).await, 9);
+        assert_eq!(wait_for(&db, sql, identified, 6).await, 6);
+        let sql = "SELECT COALESCE(sum(log_count), 0)::bigint FROM log_rollup_minute WHERE project_id = $1";
+        assert_eq!(wait_for(&db, sql, project, 9).await, 9);
+
+        let (first, last): (chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>) =
+            sqlx::query_as(
+                "SELECT min(occurred_at), max(occurred_at) FROM logs WHERE project_id = $1",
+            )
+            .bind(project)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        let scope = |extra: Value| {
+            let mut b = json!({ "project": project, "from": first - chrono::TimeDelta::minutes(5),
+                                "to": last + chrono::TimeDelta::minutes(5) });
+            b.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            b
+        };
+        let list = |extra: Value| {
+            let cookie = cookie.clone();
+            let body = scope(extra);
+            async move {
+                let r = api(addr, "POST", "/api/logs", &cookie, body).await;
+                assert_eq!(r.status, 200, "{}", r.body);
+                r.json()
+            }
+        };
+
+        // Newest first, privacy level strict: no user.* but the id hash; URLs without query.
+        let all = list(json!({})).await;
+        let items = all["items"].as_array().unwrap();
+        assert_eq!(items.len(), 9);
+        let times: Vec<&str> = items
+            .iter()
+            .map(|i| i["occurred_at"].as_str().unwrap())
+            .collect();
+        assert!(times.windows(2).all(|w| w[0] >= w[1]), "{times:?}");
+        let cart = items
+            .iter()
+            .find(|i| i["attributes"]["cart.id"] == "c-9")
+            .unwrap();
+        assert_eq!(cart["level"], "info");
+        assert_eq!(cart["release"], "demo@1.0.0");
+        assert_eq!(cart["environment"], "test");
+        assert_eq!(cart["template"], "Cart loaded with %s items for %s");
+        assert_eq!(
+            cart["attributes"]["page.url"],
+            "https://shop.example.com/cart"
+        );
+        let keys: Vec<&String> = cart["attributes"].as_object().unwrap().keys().collect();
+        assert!(
+            keys.iter()
+                .all(|k| !k.starts_with("user.") || *k == "user.id_hash"),
+            "{keys:?}"
+        );
+
+        // Search in the message, filters on level and attributes, pagination.
+        assert_eq!(
+            list(json!({ "search": "PAYMENT" })).await["items"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        let errors =
+            json!({ "filter": { "field": "level", "op": "in", "value": ["error", "fatal"] } });
+        assert_eq!(
+            list(errors.clone()).await["items"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+        let console_only = json!({ "filter": { "field": "attr.sentry.origin", "op": "eq", "value": "auto.log.console" } });
+        assert_eq!(
+            list(console_only).await["items"].as_array().unwrap().len(),
+            3
+        );
+        let status =
+            json!({ "filter": { "field": "attr.http.status_code", "op": "eq", "value": 503 } });
+        assert_eq!(list(status).await["items"].as_array().unwrap().len(), 1);
+        let page = list(json!({ "limit": 5 })).await;
+        let rest = list(json!({ "limit": 5, "cursor": page["next"] })).await;
+        assert_eq!(rest["items"].as_array().unwrap().len(), 4);
+        assert!(rest["next"].is_null());
+        let bad = json!({ "filter": { "field": "directive", "op": "eq", "value": "x" } });
+        let r = api(addr, "POST", "/api/logs", &cookie, scope(bad)).await;
+        assert_eq!(r.status, 400, "{}", r.body);
+        assert_eq!(send(addr, "POST", "/api/logs", &[], b"").await.status, 401);
+
+        // Histogram: rollups without search, raw logs with it.
+        let hist = |extra: Value| {
+            let cookie = cookie.clone();
+            let body = scope(extra);
+            async move {
+                let r = api(addr, "POST", "/api/logs/histogram", &cookie, body).await;
+                assert_eq!(r.status, 200, "{}", r.body);
+                let h = r.json();
+                let total: i64 = h["total"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.as_i64().unwrap())
+                    .sum();
+                (h["source"].as_str().unwrap().to_owned(), total, h)
+            }
+        };
+        let (source, total, h) = hist(json!({})).await;
+        assert_eq!((source.as_str(), total), ("rollups", 9));
+        let levels: Vec<&str> = h["series"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(levels, ["trace", "debug", "info", "warn", "error", "fatal"]);
+        let (source, total, _) = hist(errors).await;
+        assert_eq!((source.as_str(), total), ("rollups", 3));
+        let (source, total, _) = hist(json!({ "search": "detail" })).await;
+        assert_eq!((source.as_str(), total), ("logs", 3));
+
+        // Pick lists for a column and an attribute.
+        let r = api(
+            addr,
+            "POST",
+            "/api/logs/facets/attr.sentry.origin",
+            &cookie,
+            scope(json!({})),
+        )
+        .await;
+        assert_eq!(
+            r.json(),
+            json!([{ "value": "auto.log.console", "count": 3 }]),
+            "{}",
+            r.body
+        );
+        let r = api(
+            addr,
+            "POST",
+            "/api/logs/facets/level",
+            &cookie,
+            scope(json!({ "q": "err" })),
+        )
+        .await;
+        assert_eq!(
+            r.json(),
+            json!([{ "value": "error", "count": 2 }]),
+            "{}",
+            r.body
+        );
+
+        // Logs of the trace around a point in time.
+        let trace = cart["trace_id"].as_str().unwrap();
+        let body = json!({ "project": project, "trace_id": trace, "at": cart["occurred_at"] });
+        let r = api(addr, "POST", "/api/logs/around", &cookie, body).await;
+        let around = r.json();
+        let around = around["items"].as_array().unwrap();
+        assert!(
+            !around.is_empty() && around.iter().all(|l| l["trace_id"] == trace),
+            "{}",
+            r.body
+        );
+        let body = json!({ "project": project, "trace_id": "nope", "at": cart["occurred_at"] });
+        assert_eq!(
+            api(addr, "POST", "/api/logs/around", &cookie, body)
+                .await
+                .status,
+            400
+        );
+
+        // Export: CSV with a header line, JSON Lines with one log per line.
+        let r = api(
+            addr,
+            "POST",
+            "/api/logs/export",
+            &cookie,
+            scope(json!({ "format": "csv" })),
+        )
+        .await;
+        assert!(
+            r.head
+                .to_ascii_lowercase()
+                .contains("content-type: text/csv"),
+            "{}",
+            r.head
+        );
+        assert_eq!(r.body.lines().count(), 10);
+        assert!(r.body.starts_with("id,occurred_at,level,"));
+        let r = api(
+            addr,
+            "POST",
+            "/api/logs/export",
+            &cookie,
+            scope(json!({ "format": "jsonl" })),
+        )
+        .await;
+        let lines: Vec<Value> = r
+            .body
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 9);
+
+        // identified: the user stays readable, the IP is never stored.
+        let user: Option<String> = sqlx::query_scalar(
+            "SELECT attributes->>'user.email' FROM logs WHERE project_id = $1 LIMIT 1",
+        )
+        .bind(identified)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(user.as_deref(), Some("anna@example.com"));
+
+        // Retention: logs older than 14 days (received) and their rollups go, the rest stays.
+        let old = chrono::Utc::now() - chrono::TimeDelta::days(20);
+        sqlx::query("INSERT INTO logs (project_id, received_at, occurred_at, level, body) VALUES ($1, $2, $2, 'info', 'old')")
+            .bind(project)
+            .bind(old)
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO log_rollup_minute (project_id, bucket, level, log_count) VALUES ($1, $2, 'info', 1)")
+            .bind(project)
+            .bind(old)
+            .execute(&db)
+            .await
+            .unwrap();
+        jobs::retention(&db, &blobs).await.unwrap();
+        assert_eq!(
+            scalar(
+                &db,
+                "SELECT count(*) FROM logs WHERE project_id = $1",
+                project
+            )
+            .await,
+            9
+        );
+        assert_eq!(
+            scalar(&db, "SELECT count(*) FROM log_rollup_minute WHERE project_id = $1 AND bucket < now() - interval '14 days'", project).await,
+            0
+        );
     }
 }

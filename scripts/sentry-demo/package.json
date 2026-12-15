@@ -5,7 +5,8 @@
   "scripts": {
     "build": "vite build && sentry-cli sourcemaps inject dist",
     "upload": "sentry-cli sourcemaps upload dist",
-    "preview": "vite preview --port 5180"
+    "preview": "vite preview --port 5180",
+    "capture-logs": "node capture-logs.mjs"
   },
   "devDependencies": {
     "@sentry/cli": "^4.8.0",
