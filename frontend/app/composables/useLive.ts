@@ -31,6 +31,7 @@ export function openLive(project: number) {
     status.value.lastAt = now
     emit('batch', d)
   })
+  source.addEventListener('logs', (e) => emit('logs', JSON.parse((e as MessageEvent).data) as { logs: number }))
   for (const type of ['issue.new', 'issue.regressed']) {
     source.addEventListener(type, (e) => emit(type, JSON.parse((e as MessageEvent).data) as LiveIssue))
   }
@@ -45,7 +46,7 @@ export function closeLive() {
 }
 
 /** Subscribe for the lifetime of the calling component. */
-export function onLive(type: 'batch' | 'issue.new' | 'issue.regressed', h: Handler) {
+export function onLive(type: 'batch' | 'logs' | 'issue.new' | 'issue.regressed', h: Handler) {
   if (!handlers.has(type)) handlers.set(type, new Set())
   handlers.get(type)!.add(h)
   onScopeDispose(() => handlers.get(type)?.delete(h))

@@ -47,6 +47,7 @@ const nav = computed<NavigationMenuItem[]>(() => [
   { label: t('nav.dashboard'), icon: 'i-lucide-layout-dashboard', to: link('/') },
   { label: t('nav.explorer'), icon: 'i-lucide-list-filter', to: link('/explorer') },
   { label: t('nav.issues'), icon: 'i-lucide-shield-alert', to: link('/issues') },
+  { label: t('nav.logs'), icon: 'i-lucide-logs', to: link('/logs') },
 ])
 const settingsNav = computed<NavigationMenuItem[]>(() => [
   { label: t('nav.settings'), icon: 'i-lucide-settings', to: link('/settings/projects'), active: useRoute().path.startsWith('/settings') },

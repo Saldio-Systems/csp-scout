@@ -2,6 +2,15 @@ import type { FieldDef, Op } from '~/utils/types'
 
 export const useFieldList = () => useState<FieldDef[]>('fields', () => [])
 
+/** Fields of the logs page (Sentry logs); attributes are `attr.<key>`. */
+export const useLogFieldList = () => useState<FieldDef[]>('log-fields', () => [])
+
+export async function loadLogFields() {
+  const list = useLogFieldList()
+  if (!list.value.length) list.value = await api<FieldDef[]>('/api/logs/fields')
+  return list.value
+}
+
 export async function loadFields() {
   const list = useFieldList()
   if (!list.value.length) list.value = await api<FieldDef[]>('/api/fields')
@@ -14,6 +23,7 @@ export const OP_LABEL: Record<Op, string> = {
 
 export function fieldLabel(name: string) {
   if (name.startsWith('tag.')) return `Tag ${name.slice(4)}`
+  if (name.startsWith('attr.')) return name.slice(5)
   if (has(`field.${name}`)) return t(`field.${name}`)
   return useFieldList().value.find((f) => f.name === name)?.label ?? name
 }

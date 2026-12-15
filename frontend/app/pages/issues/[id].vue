@@ -109,6 +109,10 @@ async function pick(eventId: number) {
     toast.add({ title: t('common.failed'), description: errorMessage(e), color: 'error' })
   }
 }
+const traceId = computed(() => {
+  const id = ev.value?.contexts?.trace?.trace_id
+  return typeof id === 'string' && /^[0-9a-f]{32}$/.test(id) ? id : ''
+})
 const lifecycleNote = computed(() => {
   const x = i.value
   if (!x) return ''
@@ -215,6 +219,7 @@ const lists = computed(() => d.value ? [
             <Breadcrumbs :crumbs="ev.breadcrumbs.values" />
           </Panel>
           <Panel v-if="ev" :title="t('issue.context')"><ContextsPanel :event="ev" /></Panel>
+          <LogsAround v-if="ev && traceId" :project="i!.project_id" :trace-id="traceId" :at="ev.timestamp ?? picked?.received_at ?? i!.last_seen" />
         </template>
 
         <section v-else class="rounded-lg border border-default p-4">

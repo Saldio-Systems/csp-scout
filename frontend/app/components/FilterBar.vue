@@ -2,16 +2,19 @@
 import type { Cond, FieldDef, Op, TopRow } from '~/utils/types'
 
 // Without `conds` the bar edits the page scope; with `v-model:conds` (alert rules) its own list,
-// limited to the fields in `only`.
-const props = defineProps<{ hideNoiseToggle?: boolean; conds?: Cond[]; only?: string[] }>()
+// limited to the fields in `only`. `logs`: the fields, attributes (`attr.<key>`) and values of Sentry logs.
+const props = defineProps<{ hideNoiseToggle?: boolean; conds?: Cond[]; only?: string[]; logs?: boolean }>()
 const emit = defineEmits<{ 'update:conds': [Cond[]] }>()
 const { state, body } = useScope()
 const conds = computed<Cond[]>({
   get: () => props.conds ?? state.value.conds,
   set: (v) => (props.conds ? emit('update:conds', v) : (state.value.conds = v)),
 })
-const fields = useFieldList()
-onMounted(() => loadFields().catch(() => {}))
+const fields = props.logs ? useLogFieldList() : useFieldList()
+onMounted(() => (props.logs ? loadLogFields() : loadFields()).catch(() => {}))
+// Free keys: report-uri tags (lowercase) or log attributes (as the SDK names them).
+const prefix = props.logs ? 'attr.' : 'tag.'
+const cleanKey = (k: string) => (props.logs ? k.replace(/\s/g, '') : k.replace(/[^a-z0-9_.-]/g, ''))
 
 // --- editor state: one popover adds or edits a condition in three steps.
 const open = ref(false)
@@ -26,7 +29,7 @@ const search = ref('')
 const facets = ref<TopRow[]>([])
 const facetsLoading = ref(false)
 
-const fieldName = computed(() => (field.value ? field.value.name : tagKey.value ? `tag.${tagKey.value}` : ''))
+const fieldName = computed(() => (field.value ? field.value.name : tagKey.value ? `${prefix}${tagKey.value}` : ''))
 const isPick = computed(() => field.value?.pick ?? !!tagKey.value)
 const opsFor = computed<{ value: Op; label: string }[]>(() => {
   if (field.value?.kind === 'bool') return [{ value: 'eq', label: OP_LABEL.eq }]
@@ -44,13 +47,16 @@ const fieldItems = computed(() => {
   const items = fields.value
     .filter((f) => (f.name !== 'is_noise' || props.hideNoiseToggle) && (props.only ? props.only.includes(f.name) : !f.issue_only))
     .map((f) => ({ label: fieldLabel(f.name), value: f.name }))
-  const q = search.value.trim().toLowerCase()
-  const tag = q.startsWith('tag.') ? q.slice(4).replace(/[^a-z0-9_.-]/g, '') : ''
+  const q = props.logs ? search.value.trim() : search.value.trim().toLowerCase()
+  const tag = q.toLowerCase().startsWith(prefix) ? cleanKey(q.slice(prefix.length)) : ''
   if (props.only) return [{ id: 'fields', items }]
+  const free = props.logs
+    ? { label: t('filter.attributes'), item: tag ? t('filter.attribute', { key: tag }) : t('filter.attributeHint') }
+    : { label: t('filter.tags'), item: tag ? t('filter.tag', { tag }) : t('filter.tagHint') }
   return [
     { id: 'fields', items },
     // The search term is the tag key itself; Fuse would hide the item it builds ("tag.team" vs "Tag “team”").
-    { id: 'tags', label: t('filter.tags'), ignoreFilter: true, items: [{ label: tag ? t('filter.tag', { tag }) : t('filter.tagHint'), value: tag ? `tag.${tag}` : '', disabled: !tag }] },
+    { id: 'tags', label: free.label, ignoreFilter: true, items: [{ label: free.item, value: tag ? `${prefix}${tag}` : '', disabled: !tag }] },
   ]
 })
 
@@ -67,9 +73,9 @@ function reset() {
 
 function chooseField(name: string) {
   if (!name) return
-  if (name.startsWith('tag.')) {
+  if (name.startsWith(prefix)) {
     field.value = null
-    tagKey.value = name.slice(4)
+    tagKey.value = name.slice(prefix.length)
   } else {
     field.value = fields.value.find((f) => f.name === name) ?? null
   }
@@ -84,7 +90,7 @@ async function loadFacets() {
   const mine = ++facetSeq
   facetsLoading.value = true
   try {
-    const r = await api<TopRow[]>(`/api/facets/${encodeURIComponent(fieldName.value)}`, {
+    const r = await api<TopRow[]>(`${props.logs ? '/api/logs/facets/' : '/api/facets/'}${encodeURIComponent(fieldName.value)}`, {
       body: { ...body.value, ...(props.conds && { filter: { and: conds.value } }), q: search.value || undefined, limit: 50 },
     })
     if (mine === facetSeq) facets.value = r
