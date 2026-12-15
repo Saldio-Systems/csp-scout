@@ -5,6 +5,10 @@ Stdlib only. Examples:
   python scripts/loadgen/loadgen.py --url http://127.0.0.1:8080 --key <ingest key> --rate 50 --duration 120
   python scripts/loadgen/loadgen.py --url http://127.0.0.1:8080 --key <key> --rate 2000 --duration 30 --threads 16
 
+Sentry logs (#19): --logs N sends Sentry envelopes with N logs each instead of CSP reports
+(--project is the project id from the DSN), e.g. 100 logs x 10 requests/s = 1 000 logs/s:
+  python scripts/loadgen/loadgen.py --url http://127.0.0.1:8080 --key <key> --project 1 --logs 100 --rate 10 --duration 60
+
 --spoof-ip sets random X-Forwarded-For values. Only useful when talking to the backend directly (tests):
 behind Envoy the real peer address is appended and wins.
 """
@@ -80,6 +84,34 @@ def report(args):
     return host, body
 
 
+LOG_LEVELS = [("info", 9, 60), ("debug", 5, 20), ("warn", 13, 12), ("error", 17, 6), ("trace", 1, 1), ("fatal", 21, 1)]
+LOG_MESSAGES = [("Cart loaded with %s items", "cart"), ("Payment retry %s", "payment"), ("Search took %s ms", "search"),
+                ("User signed in after %s attempts", "auth"), ("Image %s failed to load", "media")]
+
+
+def log_envelope(args):
+    """A Sentry `log` envelope item as the browser SDK sends it, with args.logs logs of one trace."""
+    trace = "%032x" % random.getrandbits(128)
+    now = time.time()
+    items = []
+    for i in range(args.logs):
+        level, severity, _ = pick(LOG_LEVELS, 2)
+        template, area = random.choice(LOG_MESSAGES)
+        n = random.randint(1, 500)
+        items.append({"timestamp": now + i / 1000, "level": level, "severity_number": severity, "trace_id": trace,
+                      "body": template % n, "attributes": {
+                          "sentry.message.template": {"value": template, "type": "string"},
+                          "sentry.message.parameter.0": {"value": n, "type": "integer"},
+                          "sentry.release": {"value": random.choice(["1.4.2", "1.5.0"]), "type": "string"},
+                          "sentry.environment": {"value": "prod", "type": "string"},
+                          "area": {"value": area, "type": "string"},
+                          "user.id": {"value": f"u-{random.randint(1, 5000)}", "type": "string"},
+                          "page.url": {"value": f"https://shop.example.com/{area}?session=s3cret", "type": "string"}}})
+    payload = json.dumps({"version": 2, "items": items})
+    item = json.dumps({"type": "log", "item_count": len(items), "content_type": "application/vnd.sentry.items.log+json"})
+    return f'{{"sdk":{{"name":"sentry.javascript.browser","version":"11.27.0"}}}}\n{item}\n{payload}\n'.encode()
+
+
 def worker(args, deadline, per_thread_rate, stats, lock):
     interval = 1.0 / per_thread_rate if per_thread_rate else 0
     nxt = time.perf_counter()
@@ -106,6 +138,10 @@ def worker(args, deadline, per_thread_rate, stats, lock):
         else:
             data, ctype = json.dumps({"csp-report": batch[0]}).encode(), "application/csp-report"
         headers = {"Content-Type": ctype, "User-Agent": ua, "Accept-Language": random.choice(LANGS)}
+        if args.logs:
+            url = f"{args.url}/api/{args.project}/envelope/?sentry_key={args.key}"
+            data, headers = log_envelope(args), {"Content-Type": "text/plain;charset=UTF-8", "User-Agent": ua}
+            batch, use_api = [None] * args.logs, True
         if args.spoof_ip:
             headers["X-Forwarded-For"] = f"203.0.113.{random.randint(1, 254)}, 198.51.100.{random.randint(1, 254)}"
         req = urllib.request.Request(url, data=data, headers=headers, method="POST")
@@ -135,7 +171,11 @@ def main():
     p.add_argument("--skimmer", action="store_true", help="inject a card skimmer on checkout pages")
     p.add_argument("--new-origin-rate", type=float, default=0.01)
     p.add_argument("--spoof-ip", action="store_true")
+    p.add_argument("--logs", type=int, default=0, help="send Sentry envelopes with this many logs each (needs --project)")
+    p.add_argument("--project", type=int, help="project id of the key, for --logs")
     args = p.parse_args()
+    if args.logs and not args.project:
+        p.error("--logs needs --project")
     args.url = args.url.rstrip("/")
     stats, lock = {}, threading.Lock()
     deadline = time.perf_counter() + args.duration
@@ -148,7 +188,7 @@ def main():
         t.join()
     took = time.perf_counter() - start
     requests = sum(v for k, v in stats.items() if isinstance(k, int))
-    print(json.dumps({"seconds": round(took, 1), "requests": requests, "reports": stats.get("reports", 0),
+    print(json.dumps({"seconds": round(took, 1), "requests": requests, ("logs" if args.logs else "reports"): stats.get("reports", 0),
                       "req_per_s": round(requests / took, 1), "status": {str(k): v for k, v in stats.items() if isinstance(k, int)}}))
 
 

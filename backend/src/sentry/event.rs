@@ -77,7 +77,7 @@ pub fn priority(level: &str) -> &'static str {
     }
 }
 
-fn text(v: &Value, max: usize) -> Option<String> {
+pub(super) fn text(v: &Value, max: usize) -> Option<String> {
     match v {
         Value::String(s) => Some(truncate(s, max)),
         Value::Number(n) => Some(n.to_string()),
@@ -93,12 +93,12 @@ fn put(o: &mut Map<String, Value>, key: &str, v: Option<impl Into<Value>>) {
     }
 }
 
-fn hex_id(v: &Value) -> Option<String> {
+pub(super) fn hex_id(v: &Value) -> Option<String> {
     let s: String = v.as_str()?.chars().filter(|c| *c != '-').collect();
     (s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit())).then(|| s.to_ascii_lowercase())
 }
 
-fn timestamp(v: &Value) -> Option<DateTime<Utc>> {
+pub(super) fn timestamp(v: &Value) -> Option<DateTime<Utc>> {
     match v {
         Value::Number(n) => DateTime::from_timestamp_micros((n.as_f64()? * 1e6) as i64),
         Value::String(s) => DateTime::parse_from_rfc3339(s)
@@ -232,12 +232,9 @@ pub fn normalize(project_id: i64, raw: &Value, ctx: &Ctx) -> ErrorEvent {
     }
 
     let user_id = text(&raw["user"]["id"], 128);
-    let user_hash = user_id.as_deref().map(|id| {
-        let mut mac = Hmac::<Sha256>::new_from_slice(ctx.user_secret).expect("HMAC takes any key");
-        mac.update(&project_id.to_le_bytes());
-        mac.update(id.as_bytes());
-        mac.finalize().into_bytes()[..16].to_vec()
-    });
+    let user_hash = user_id
+        .as_deref()
+        .map(|id| user_hash(ctx.user_secret, project_id, id));
     let mut user = Map::new();
     if ctx.identified {
         put(&mut user, "id", user_id);
@@ -306,6 +303,14 @@ pub fn normalize(project_id: i64, raw: &Value, ctx: &Ctx) -> ErrorEvent {
         hash: grouping::hash(&data),
         data,
     }
+}
+
+/// Stable `user.id` HMAC per project (ADR 0018): the same user counts once, across days.
+pub(super) fn user_hash(secret: &[u8], project_id: i64, id: &str) -> Vec<u8> {
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret).expect("HMAC takes any key");
+    mac.update(&project_id.to_le_bytes());
+    mac.update(id.as_bytes());
+    mac.finalize().into_bytes()[..16].to_vec()
 }
 
 /// The last `n` entries: the newest exceptions, breadcrumbs and frames matter most.

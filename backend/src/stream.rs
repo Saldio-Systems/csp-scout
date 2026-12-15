@@ -68,6 +68,14 @@ fn events_for(project: i64, payload: &str) -> Vec<Event> {
                 .data(json!({ "reports": n, "at": chrono::Utc::now() }).to_string()),
         );
     }
+    // Only the count: the page fetches the new logs itself, under its own filter.
+    if let Some(n) = v["logs"][project.to_string()].as_u64() {
+        out.push(
+            Event::default()
+                .event("logs")
+                .data(json!({ "logs": n }).to_string()),
+        );
+    }
     for (key, name) in [
         ("new_issues", "issue.new"),
         ("regressed_issues", "issue.regressed"),
@@ -81,7 +89,7 @@ fn events_for(project: i64, payload: &str) -> Vec<Event> {
     out
 }
 
-/// `GET /api/stream?project=<id>`: events `batch`, `issue.new`, `issue.regressed`, keep-alive every 15 s.
+/// `GET /api/stream?project=<id>`: events `batch`, `logs`, `issue.new`, `issue.regressed`, keep-alive every 15 s.
 pub async fn stream(
     State(s): State<AppState>,
     _auth: Auth,
@@ -116,5 +124,12 @@ mod tests {
         assert_eq!(events_for(2, payload).len(), 2); // batch + new
         assert!(events_for(3, payload).is_empty());
         assert!(events_for(1, "garbage").is_empty());
+    }
+
+    #[test]
+    fn log_counts_become_their_own_event() {
+        let payload = r#"{"reports":{},"new_issues":[],"regressed_issues":[],"logs":{"1":7}}"#;
+        assert_eq!(events_for(1, payload).len(), 1);
+        assert!(events_for(2, payload).is_empty());
     }
 }

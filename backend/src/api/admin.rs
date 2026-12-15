@@ -256,6 +256,9 @@ pub struct Settings {
     pub retention_raw_days: i64,
     /// Hourly rollups (long-term charts) are deleted after this many days.
     pub retention_hourly_days: i64,
+    /// Sentry logs and their minute rollup are deleted after this many days (ADR 0017).
+    #[serde(default = "default_log_days")]
+    pub retention_logs_days: i64,
     /// Blocked hosts that count as noise (`host` or `*.domain`), e.g. injected ad or extension hosts.
     pub noise_hosts: Vec<String>,
 }
@@ -265,9 +268,15 @@ impl Default for Settings {
         Settings {
             retention_raw_days: 30,
             retention_hourly_days: 395,
+            retention_logs_days: default_log_days(),
             noise_hosts: vec![],
         }
     }
+}
+
+/// Settings saved before logs existed have no value yet.
+fn default_log_days() -> i64 {
+    14
 }
 
 pub async fn load_settings(db: &PgPool) -> Result<Settings, sqlx::Error> {
@@ -300,6 +309,9 @@ pub async fn put_settings(
         return Err(ApiError::bad_request(
             "Aufbewahrung: Rohdaten 1–3650 Tage, Stunden-Rollups 7–3650 Tage",
         ));
+    }
+    if !(1..=365).contains(&b.retention_logs_days) {
+        return Err(ApiError::bad_request("log retention must be 1–365 days"));
     }
     let settings = Settings {
         noise_hosts: check_hosts(&b.noise_hosts)?,

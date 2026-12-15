@@ -92,6 +92,33 @@ pub const ISSUE_ONLY_FIELDS: &[FieldDef] = &[
     f("level", "Level", false, Kind::Text, false),
 ];
 
+/// Sentry logs (#19): hot columns of `logs`; attributes are addressed as `attr.<key>`.
+/// `rollup`: present in `log_rollup_minute`.
+pub const LOG_FIELDS: &[FieldDef] = &[
+    f("level", "Level", true, Kind::Text, true),
+    f("environment", "Environment", false, Kind::Text, true),
+    f("release", "Release", false, Kind::Text, true),
+    f("template", "Message template", false, Kind::Text, true),
+    f("body", "Message", false, Kind::Text, false),
+    f("trace_id", "Trace ID", false, Kind::Text, false),
+    f("span_id", "Span ID", false, Kind::Text, false),
+];
+
+/// A log field or `attr.<key>`. Any key the ingest stores can be filtered: it is bound, never spliced.
+pub(crate) fn log_column(name: &str) -> ApiResult<Column> {
+    if let Some(key) = name.strip_prefix("attr.") {
+        let ok = (1..=128).contains(&key.len()) && !key.chars().any(char::is_control);
+        return ok
+            .then(|| Column::Attr(key.to_owned()))
+            .ok_or_else(|| ApiError::bad_request("invalid attribute name"));
+    }
+    LOG_FIELDS
+        .iter()
+        .find(|f| f.name == name)
+        .map(Column::Field)
+        .ok_or_else(|| ApiError::bad_request(format!("unknown field {name}")))
+}
+
 /// `column`, plus the issue-only fields.
 pub(crate) fn issue_column(name: &str) -> ApiResult<Column> {
     match ISSUE_ONLY_FIELDS.iter().find(|f| f.name == name) {
@@ -100,10 +127,11 @@ pub(crate) fn issue_column(name: &str) -> ApiResult<Column> {
     }
 }
 
-/// Sender tags from the report-uri query are addressed as `tag.<key>`.
+/// Sender tags from the report-uri query are addressed as `tag.<key>`, log attributes as `attr.<key>`.
 pub(crate) enum Column {
     Field(&'static FieldDef),
     Tag(String),
+    Attr(String),
 }
 
 pub(crate) fn column(name: &str) -> ApiResult<Column> {
@@ -130,11 +158,11 @@ impl Column {
     fn kind(&self) -> Kind {
         match self {
             Column::Field(f) => f.kind,
-            Column::Tag(_) => Kind::Text,
+            Column::Tag(_) | Column::Attr(_) => Kind::Text,
         }
     }
-    /// The column as SQL. Tag keys are bound, never spliced.
-    fn push(&self, q: &mut QueryBuilder<Postgres>) {
+    /// The column as SQL. Tag and attribute keys are bound, never spliced.
+    pub(crate) fn push(&self, q: &mut QueryBuilder<Postgres>) {
         match self {
             Column::Field(f) => {
                 q.push(f.column);
@@ -142,10 +170,13 @@ impl Column {
             Column::Tag(k) => {
                 q.push("(tags->>").push_bind(k.clone()).push(")");
             }
+            Column::Attr(k) => {
+                q.push("(attributes->>").push_bind(k.clone()).push(")");
+            }
         }
     }
     /// As text, for grouping into pick lists.
-    fn push_text(&self, q: &mut QueryBuilder<Postgres>) {
+    pub(crate) fn push_text(&self, q: &mut QueryBuilder<Postgres>) {
         if self.kind() == Kind::Text {
             self.push(q);
         } else {
@@ -231,7 +262,7 @@ impl Filter {
     }
 
     /// The same filter without conditions on `field`, so a pick list still offers the other values.
-    fn without(&self, field: &str) -> Filter {
+    pub(crate) fn without(&self, field: &str) -> Filter {
         match self {
             Filter::And { and } => Filter::And {
                 and: and.iter().map(|f| f.without(field)).collect(),
@@ -250,6 +281,11 @@ impl Filter {
     /// Appends the filter as SQL; every value is a bind parameter.
     pub(crate) fn push(&self, q: &mut QueryBuilder<Postgres>) -> ApiResult<()> {
         self.push_with(q, &column)
+    }
+
+    /// The same against `logs`, with log fields and `attr.<key>`.
+    pub(crate) fn push_log(&self, q: &mut QueryBuilder<Postgres>) -> ApiResult<()> {
+        self.push_with(q, &log_column)
     }
 
     /// The same against `issues`, where the issue-only fields exist too.
@@ -324,7 +360,7 @@ fn bind_value(q: &mut QueryBuilder<Postgres>, kind: Kind, v: &Value) -> ApiResul
     Ok(())
 }
 
-fn like_pattern(v: &Value, prefix_only: bool) -> ApiResult<String> {
+pub(crate) fn like_pattern(v: &Value, prefix_only: bool) -> ApiResult<String> {
     let s = v
         .as_str()
         .ok_or_else(|| ApiError::bad_request("text value expected"))?;
@@ -342,6 +378,14 @@ fn like_pattern(v: &Value, prefix_only: bool) -> ApiResult<String> {
 fn push_cond(q: &mut QueryBuilder<Postgres>, col: &Column, op: Op, value: &Value) -> ApiResult<()> {
     let kind = col.kind();
     match op {
+        // Containment uses the GIN index on `attributes`; values are stored as text.
+        Op::Eq if let Column::Attr(k) = col => {
+            q.push("attributes @> jsonb_build_object(")
+                .push_bind(k.clone())
+                .push("::text, ");
+            bind_value(q, kind, value)?;
+            q.push("::text)");
+        }
         Op::Eq | Op::Neq => {
             col.push(q);
             q.push(if op == Op::Eq { " = " } else { " <> " });
@@ -400,7 +444,7 @@ pub struct Scope {
 }
 
 impl Scope {
-    fn check(&self) -> ApiResult<()> {
+    pub(crate) fn check(&self) -> ApiResult<()> {
         if self.to <= self.from || self.to - self.from > TimeDelta::days(400) {
             return Err(ApiError::bad_request(
                 "time range must be positive and at most 400 days",
@@ -695,7 +739,7 @@ const STEPS: &[i64] = &[
     86400,
 ];
 
-fn auto_step(range_secs: i64, min: i64) -> i64 {
+pub(crate) fn auto_step(range_secs: i64, min: i64) -> i64 {
     STEPS
         .iter()
         .copied()
@@ -996,8 +1040,8 @@ pub async fn new_values(
 
 #[derive(Deserialize)]
 pub struct Cursor {
-    t: DateTime<Utc>,
-    id: i64,
+    pub(crate) t: DateTime<Utc>,
+    pub(crate) id: i64,
 }
 
 #[derive(Deserialize)]
@@ -1193,7 +1237,7 @@ pub async fn export_reports(
 }
 
 /// Quotes when needed; a leading = + - @ is neutralised so spreadsheets do not run it as a formula.
-fn csv_cell(c: &str) -> String {
+pub(crate) fn csv_cell(c: &str) -> String {
     let c = if c.starts_with(['=', '+', '-', '@', '\t', '\r']) {
         format!("'{c}")
     } else {
