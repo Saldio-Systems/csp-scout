@@ -115,7 +115,7 @@ async function remove() {
 const triggerItems = TRIGGERS.map((tr) => ({ label: triggerLabel(tr), value: tr }))
 const SEVERITY_COLOR = { info: 'neutral', warning: 'warning', critical: 'error' } as const
 const severityItems = (['info', 'warning', 'critical'] as Severity[]).map((s) => ({ label: t(`alerts.severities.${s}`), value: s }))
-const targetItems = computed(() => integrations.value.map((i) => ({ label: i.name, value: i.id, icon: i.kind === 'ntfy' ? 'i-lucide-bell' : 'i-lucide-webhook' })))
+const targetItems = computed(() => integrations.value.map((i) => ({ label: i.name, value: i.id, icon: { ntfy: 'i-lucide-bell', webhook: 'i-lucide-webhook', email: 'i-lucide-mail' }[i.kind] })))
 const targetNames = (ids: number[]) => ids.map((id) => integrations.value.find((i) => i.id === id)?.name ?? `#${id}`).join(', ')
 const condText = (c: Cond) => {
   const vals = Array.isArray(c.value) ? c.value : c.value === undefined ? [] : [c.value]

@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, QueryBuilder};
 
-const KINDS: &[&str] = &["ntfy", "webhook"];
+const KINDS: &[&str] = &["ntfy", "webhook", "email"];
 /// Fields of an issue: the only ones event rules can filter on.
 const ISSUE_FIELDS: &[&str] = &[
     "directive",
@@ -150,7 +150,28 @@ fn check_config(kind: &str, c: &Value, s: Secrets) -> ApiResult<(Value, Secrets)
             }
             out
         }
-        _ => return Err(bad("kind: ntfy or webhook")),
+        "email" => {
+            let mut to: Vec<String> = alerts::email::recipients(c)
+                .map(|a| a.trim().to_owned())
+                .collect();
+            to.sort();
+            to.dedup();
+            if to.is_empty() || to.len() > alerts::email::MAX_RECIPIENTS {
+                return Err(bad("recipients: 1 to 20 email addresses"));
+            }
+            if let Some(a) = to
+                .iter()
+                .find(|a| a.len() > 254 || a.parse::<lettre::Address>().is_err())
+            {
+                return Err(bad(format!("recipients: {a} is not an email address")));
+            }
+            let digest = c.get("digest_minutes").map_or(Some(0), Value::as_i64);
+            if !digest.is_some_and(|d| d == 0 || (5..=1440).contains(&d)) {
+                return Err(bad("digest: 0 (off) or 5 to 1440 minutes"));
+            }
+            json!({ "to": to, "digest_minutes": digest })
+        }
+        _ => return Err(bad("kind: ntfy, webhook or email")),
     };
     Ok((config, keep))
 }
@@ -278,7 +299,14 @@ pub async fn create_integration(
     let name = check_name(b.name.as_deref().unwrap_or_default())?;
     let kind = b.kind.as_deref().unwrap_or_default();
     if !KINDS.contains(&kind) {
-        return Err(bad("kind: ntfy or webhook"));
+        return Err(bad("kind: ntfy, webhook or email"));
+    }
+    if kind == "email" && s.alerts.smtp.is_none() {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "smtp_not_configured",
+            "email needs an SMTP server: set SMTP_HOST and SMTP_FROM",
+        ));
     }
     let mut secrets = Secrets::default();
     b.secrets.apply(&mut secrets)?;
@@ -442,8 +470,7 @@ pub async fn test_integration(
         .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, "secrets_key_missing", e))?;
     let msg = alerts::test_message(&name, s.alerts.public_url.as_deref());
     let msg_id = format!("msg_test_{}", crate::ingest::random_token(16));
-    let outcome =
-        alerts::send::deliver(&s.alerts.http, &kind, &config, &secrets, &msg, &msg_id).await;
+    let outcome = alerts::send::deliver(&s.alerts, &kind, &config, &secrets, &msg, &msg_id).await;
     alerts::dispatch::record_health(&s.db, id, &outcome).await?;
     let (ok, status, error) = match outcome {
         Outcome::Sent(st) => (true, Some(st), None),
@@ -1078,6 +1105,47 @@ mod tests {
             .is_err(),
             "a webhook always has a signing secret"
         );
+    }
+
+    #[test]
+    fn email_config() {
+        let token = Secrets {
+            token: Some("stray".into()),
+            ..Secrets::default()
+        };
+        let (c, keep) = check_config(
+            "email",
+            &json!({ "to": ["b@example.org ", "a@example.org", "b@example.org"], "digest_minutes": 15 }),
+            token,
+        )
+        .unwrap();
+        assert_eq!(
+            c,
+            json!({ "to": ["a@example.org", "b@example.org"], "digest_minutes": 15 })
+        );
+        assert_eq!(keep, Secrets::default(), "email keeps no secrets");
+        let (c, _) = check_config(
+            "email",
+            &json!({ "to": ["a@example.org"] }),
+            Secrets::default(),
+        )
+        .unwrap();
+        assert_eq!(c["digest_minutes"], 0);
+        let many: Vec<String> = (0..21).map(|i| format!("u{i}@example.org")).collect();
+        for bad in [
+            json!({ "to": [] }),
+            json!({ "to": ["not-an-address"] }),
+            json!({ "to": ["a@example.org\r\nBcc: x@evil.example"] }),
+            json!({ "to": many }),
+            json!({ "to": ["a@example.org"], "digest_minutes": 3 }),
+            json!({ "to": ["a@example.org"], "digest_minutes": 1441 }),
+            json!({ "to": ["a@example.org"], "digest_minutes": "15" }),
+        ] {
+            assert!(
+                check_config("email", &bad, Secrets::default()).is_err(),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

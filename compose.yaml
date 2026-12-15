@@ -56,6 +56,13 @@ services:
       SECRETS_KEY: ${SECRETS_KEY:-}
       PUBLIC_URL: ${PUBLIC_URL:-}
       ALERT_MAX_PER_HOUR: ${ALERT_MAX_PER_HOUR:-}
+      # Email alerts (ADR 0026): the SMTP server; without SMTP_HOST, email integrations are off.
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-}
+      SMTP_TLS: ${SMTP_TLS:-}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
       # Session cookie only over HTTPS (localhost counts as secure). false only for plain HTTP on other hosts.
       COOKIE_SECURE: ${COOKIE_SECURE:-true}
       # Uploaded source maps (ADR 0012): this volume, or an S3 bucket when S3_BUCKET is set.

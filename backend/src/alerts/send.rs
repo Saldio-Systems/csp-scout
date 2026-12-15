@@ -1,7 +1,7 @@
-//! One HTTP call per delivery: ntfy JSON publish, or a webhook signed per Standard Webhooks.
-//! Error texts never contain a secret or the target URL.
+//! One call per delivery: ntfy JSON publish, a webhook signed per Standard Webhooks, or an
+//! email (`email.rs`). Error texts never contain a secret or the target URL.
 
-use super::{Message, Secrets};
+use super::{Config, Message, Secrets};
 use base64::Engine;
 use hmac::{Hmac, KeyInit, Mac};
 use reqwest::header::CONTENT_TYPE;
@@ -18,14 +18,16 @@ pub enum Outcome {
 }
 
 pub async fn deliver(
-    http: &reqwest::Client,
+    cfg: &Config,
     kind: &str,
     config: &Value,
     secrets: &Secrets,
     msg: &Message,
     msg_id: &str,
 ) -> Outcome {
+    let http = &cfg.http;
     let req = match kind {
+        "email" => return super::email::deliver(cfg.smtp.as_ref(), config, msg).await,
         "ntfy" => ntfy(http, config, secrets, msg),
         "webhook" => webhook(
             http,

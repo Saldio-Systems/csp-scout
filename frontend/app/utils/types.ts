@@ -77,7 +77,7 @@ export interface User {
   created_at: string; last_login_at: string | null
 }
 
-export type IntegrationKind = 'ntfy' | 'webhook'
+export type IntegrationKind = 'ntfy' | 'webhook' | 'email'
 export interface Integration {
   id: number; name: string; kind: IntegrationKind
   /** Admins only; null for other roles. Never holds a secret. */
@@ -96,7 +96,7 @@ export interface AlertRule {
 }
 export interface Delivery {
   id: number; rule_id: number | null; rule: string | null; integration_id: number; integration: string
-  kind: 'event' | 'firing' | 'resolved' | 'throttled'; title: string | null; status: 'pending' | 'sent' | 'failed'
+  kind: 'event' | 'firing' | 'resolved' | 'throttled' | 'digest'; title: string | null; status: 'pending' | 'sent' | 'failed'
   attempts: number; created_at: string; sent_at: string | null; next_attempt_at: string
   http_status: number | null; error: string | null
 }

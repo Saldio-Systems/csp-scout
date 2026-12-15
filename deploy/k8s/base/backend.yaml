@@ -50,7 +50,7 @@ spec:
             - { name: http, containerPort: 8080 }
           envFrom:
             - configMapRef: { name: cspscout-config }
-            # PGPASSWORD, ROOT_PASSWORD, SECRETS_KEY and optionally S3_BUCKET, AWS_*.
+            # PGPASSWORD, ROOT_PASSWORD, SECRETS_KEY and optionally S3_BUCKET, AWS_*, SMTP_PASSWORD.
             - secretRef: { name: cspscout }
           volumeMounts:
             - { name: blobs, mountPath: /data/blobs }

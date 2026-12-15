@@ -17,13 +17,13 @@ down:
 logs *svc:
     {{compose}} logs -f {{svc}}
 
-# Start only DB + Valkey for local development
+# Start only DB, Valkey and Mailpit for local development
 dev-deps:
-    {{compose}} -f compose.yaml -f compose.dev.yaml up -d db valkey
+    {{compose}} -f compose.yaml -f compose.dev.yaml up -d db valkey mailpit
 
 # Backend locally against the dev-deps containers (credentials from .env)
 [working-directory: 'backend']
-dev-backend $PGHOST="127.0.0.1" $PGUSER=env("POSTGRES_USER", "cspscout") $PGPASSWORD=env("POSTGRES_PASSWORD", "") $PGDATABASE=env("POSTGRES_DB", "cspscout") $PGSSLMODE="disable" $VALKEY_URL="redis://127.0.0.1:6379":
+dev-backend $PGHOST="127.0.0.1" $PGUSER=env("POSTGRES_USER", "cspscout") $PGPASSWORD=env("POSTGRES_PASSWORD", "") $PGDATABASE=env("POSTGRES_DB", "cspscout") $PGSSLMODE="disable" $VALKEY_URL="redis://127.0.0.1:6379" $SMTP_HOST="127.0.0.1" $SMTP_PORT="1025" $SMTP_TLS="none" $SMTP_FROM="CSP Scout <cspscout@example.org>":
     cargo run
 
 [working-directory: 'frontend']
