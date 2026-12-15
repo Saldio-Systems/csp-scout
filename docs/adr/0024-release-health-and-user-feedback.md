@@ -1,6 +1,6 @@
-# 0024. Release health from session counters, user feedback as Accepted
+# 0024. Release health from session counters, user feedback as issues
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-15
 
 ## Context
