@@ -46,7 +46,7 @@ just test-db     # backend integration tests (start them with `just dev-deps`)
 just coverage    # coverage report as on CI (needs `cargo install cargo-llvm-cov`)
 ```
 
-Frontend tests live in `frontend/test/` (Vitest with `@nuxt/test-utils`).
+Frontend tests live in `frontend/test/` (Vitest with `@nuxt/test-utils`). Components and pages are mounted with `mountInApp` from `frontend/test/mount.ts`, and the API is faked with `stubApi`; `test/filterbar.test.ts` and `test/issue-*.test.ts` show the pattern.
 
 CI measures coverage for the backend and the frontend and sends it to [Codecov](https://codecov.io/gh/Saldio-Systems/csp-scout). Codecov comments on the pull request, and these checks must pass before it can be merged:
 
@@ -56,7 +56,7 @@ CI measures coverage for the backend and the frontend and sends it to [Codecov](
 | `codecov/project/frontend` | Frontend coverage must not decrease (0.5 % tolerance). |
 | `codecov/patch/backend` | At least 80 % of the backend lines you add or change are covered. |
 
-`codecov/patch/frontend` (80 %) is shown for information only, because the Vue pages have no component tests yet. The reasons for these rules are in [ADR 0022](docs/adr/0022-test-coverage-with-codecov.md).
+`codecov/patch/frontend` (80 %) is shown for information only, because most Vue pages have no component tests yet. The reasons for these rules are in [ADR 0022](docs/adr/0022-test-coverage-with-codecov.md).
 
 **Test coverage must not decrease.** If a check fails, add tests until it passes.
 
