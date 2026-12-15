@@ -176,6 +176,8 @@ pub struct Violation {
     pub project_id: i64,
     pub received_at: DateTime<Utc>,
     pub format: &'static str,
+    /// `csp`, `integrity`, `coep`, `coop` or `permissions-policy` (ADR 0025).
+    pub report_type: &'static str,
     pub disposition: &'static str,
     pub directive: String,
     pub blocked_kind: &'static str,
@@ -280,16 +282,18 @@ pub fn normalize(
     let (document_host, document_path) = doc.map_or_else(Default::default, |d| (d.host, d.path));
     // Query strings never split issues, even when they are kept for display.
     let source_key = enrich::clean_or_cut(&source_file, true);
-    let fingerprint = enrich::fingerprint(
-        project_id,
-        &[
-            &directive,
-            blocked.kind,
-            &blocked.host,
-            &document_host,
-            &source_key,
-        ],
-    );
+    let mut parts = vec![
+        directive.as_str(),
+        blocked.kind,
+        &blocked.host,
+        &document_host,
+        &source_key,
+    ];
+    // Other types group apart from CSP; CSP issues stored before #13 keep their fingerprint.
+    if r.report_type != "csp" {
+        parts.push(r.report_type);
+    }
+    let fingerprint = enrich::fingerprint(project_id, &parts);
     let policy = (!r.policy.is_empty()).then(|| {
         let text = truncate(&r.policy, 16 * 1024);
         (enrich::sha256(text.as_bytes()), text)
@@ -300,10 +304,11 @@ pub fn normalize(
         project_id,
         received_at,
         format: r.format.as_str(),
-        disposition: if r.disposition.eq_ignore_ascii_case("report") {
-            "report"
-        } else {
-            "enforce"
+        report_type: r.report_type,
+        // COEP and COOP say "reporting" where CSP says "report".
+        disposition: match r.disposition.to_ascii_lowercase().as_str() {
+            "report" | "reporting" => "report",
+            _ => "enforce",
         },
         directive,
         blocked_kind: blocked.kind,
@@ -726,6 +731,77 @@ mod tests {
             "../../tests/fixtures/chrome-legacy-host.json"
         ))[0];
         assert_ne!(a.fingerprint, c.fingerprint);
+    }
+
+    #[test]
+    fn report_type_splits_issues_but_keeps_csp_fingerprints() {
+        let vs = run(include_bytes!(
+            "../../tests/fixtures/reporting-api-mixed.json"
+        ));
+        let (csp, integrity) = (&vs[0], &vs[1]);
+        assert_eq!(
+            (csp.report_type, integrity.report_type),
+            ("csp", "integrity")
+        );
+        // Same blocked host on the same page, still two issues.
+        assert_eq!(csp.blocked_host, integrity.blocked_host);
+        assert_ne!(csp.fingerprint, integrity.fingerprint);
+        // CSP issues stored before #13 keep their fingerprint.
+        let before = enrich::fingerprint(
+            7,
+            &[
+                "script-src-elem",
+                "host",
+                "evil.example.net",
+                "shop.example.com",
+                "",
+            ],
+        );
+        assert_eq!(csp.fingerprint, before);
+    }
+
+    #[test]
+    fn other_report_types_are_normalised_and_cleaned() {
+        let i = &run(include_bytes!(
+            "../../tests/fixtures/integrity-violation.json"
+        ))[0];
+        assert_eq!(
+            (
+                i.directive.as_str(),
+                i.blocked_kind,
+                i.blocked_host.as_str()
+            ),
+            ("script", "host", "cdn.example.net")
+        );
+        assert_eq!(i.blocked_uri, "https://cdn.example.net/lib/jquery.min.js");
+        assert_eq!(i.document_path, "/checkout");
+        assert_eq!(i.disposition, "enforce");
+        assert!(!i.raw.to_string().contains("s3cret"), "{}", i.raw);
+        assert_eq!(i.raw["reportOnly"], false);
+
+        let coep = run(include_bytes!("../../tests/fixtures/coep.json"));
+        // COEP and COOP say "reporting" for report-only.
+        assert_eq!(
+            (coep[0].disposition, coep[1].disposition),
+            ("report", "enforce")
+        );
+        assert_eq!(coep[1].directive, "worker-initialization");
+
+        let coop = &run(include_bytes!("../../tests/fixtures/coop.json"))[0];
+        assert_eq!(coop.blocked_host, "pay.provider.example");
+        assert_eq!(coop.blocked_uri, "https://pay.provider.example/authorize");
+        assert_eq!(coop.source_file, "https://shop.example.com/static/pay.js");
+        assert!(!coop.raw.to_string().contains("token=abc"), "{}", coop.raw);
+
+        let pp = &run(include_bytes!(
+            "../../tests/fixtures/permissions-policy.json"
+        ))[0];
+        assert_eq!(
+            (pp.report_type, pp.directive.as_str()),
+            ("permissions-policy", "camera")
+        );
+        assert_eq!((pp.blocked_kind, pp.blocked_host.as_str()), ("unknown", ""));
+        assert_eq!(pp.document_host, "shop.example.com");
     }
 
     #[test]

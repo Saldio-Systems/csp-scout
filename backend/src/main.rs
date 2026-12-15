@@ -958,6 +958,154 @@ mod tests {
             .unwrap();
     }
 
+    /// #13: integrity, COEP, COOP and Permissions-Policy reports become issues of their own
+    /// type, and reports and issues can be filtered by it. Unknown types are ignored.
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL and Valkey"]
+    async fn report_types_end_to_end() {
+        let (db, valkey) = deps().await;
+        let (project, key) = new_project(&db).await;
+        let (st, rx) = state(db.clone(), valkey.clone());
+        let writer = tokio::spawn(ingest::writer::run(
+            rx,
+            db.clone(),
+            valkey,
+            st.ingest.clone(),
+        ));
+        let addr = spawn(st).await;
+        let path = format!("/r/{key}");
+        let ctype = ("Content-Type", "application/reports+json");
+        for body in [
+            &include_bytes!("../tests/fixtures/reporting-api-mixed.json")[..],
+            include_bytes!("../tests/fixtures/integrity-violation.json"),
+        ] {
+            let r = send(addr, "POST", &path, &[ctype], body).await;
+            assert_eq!(r.status, 204, "{}", r.body);
+        }
+        // 5 known reports in the mixed batch (5 others ignored) and one integrity report.
+        assert_eq!(
+            wait_for(
+                &db,
+                "SELECT count(*) FROM reports WHERE project_id = $1",
+                project,
+                6
+            )
+            .await,
+            6
+        );
+        let by_type: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT report_type, count(*) FROM issues WHERE project_id = $1 GROUP BY 1 ORDER BY 1",
+        )
+        .bind(project)
+        .fetch_all(&db)
+        .await
+        .unwrap();
+        let by_type: Vec<(&str, i64)> = by_type.iter().map(|(t, n)| (t.as_str(), *n)).collect();
+        assert_eq!(
+            by_type,
+            [
+                ("coep", 1),
+                ("coop", 1),
+                ("csp", 1),
+                ("integrity", 2),
+                ("permissions-policy", 1)
+            ]
+        );
+        assert_eq!(
+            scalar(&db, "SELECT count(*) FROM reports WHERE project_id = $1 AND report_type = 'integrity' AND issue_id IS NOT NULL", project).await,
+            2
+        );
+        assert_eq!(
+            scalar(
+                &db,
+                "SELECT count(*) FROM reports WHERE project_id = $1 AND raw::text LIKE '%s3cret%'",
+                project
+            )
+            .await,
+            0
+        );
+
+        let (viewer, pw) = new_user(&db, "viewer", false).await;
+        let c = login(addr, &viewer, &pw).await.cookie();
+        let issues = api(
+            addr,
+            "POST",
+            "/api/issues",
+            &c,
+            json!({ "project": project, "report_type": "integrity" }),
+        )
+        .await
+        .json();
+        let titles: Vec<&str> = issues["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["title"].as_str().unwrap())
+            .collect();
+        assert_eq!(titles.len(), 2, "{issues}");
+        assert!(
+            titles.contains(&"script without integrity: cdn.example.net"),
+            "{titles:?}"
+        );
+
+        let now = chrono::Utc::now();
+        let scope = |filter: Value| json!({ "project": project, "from": now - chrono::TimeDelta::hours(1), "to": now + chrono::TimeDelta::minutes(1), "filter": filter });
+        let only = json!({ "and": [{ "field": "report_type", "op": "eq", "value": "integrity" }] });
+        let reports = api(addr, "POST", "/api/reports", &c, scope(only))
+            .await
+            .json();
+        let items = reports["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2, "{reports}");
+        assert!(items.iter().all(|r| r["report_type"] == "integrity"));
+        let detail = api(
+            addr,
+            "GET",
+            &format!("/api/reports/{}", items[0]["id"]),
+            &c,
+            Value::Null,
+        )
+        .await
+        .json();
+        assert_eq!(detail["report_type"], "integrity");
+        let facets = api(
+            addr,
+            "POST",
+            "/api/facets/report_type",
+            &c,
+            scope(json!({ "and": [] })),
+        )
+        .await
+        .json();
+        assert!(
+            facets
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["value"] == "integrity" && f["count"] == 2),
+            "{facets}"
+        );
+        let fields = api(addr, "GET", "/api/fields", &c, Value::Null)
+            .await
+            .json();
+        assert!(
+            fields
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["name"] == "report_type"
+                    && f["issue_only"] == false
+                    && f["pick"] == true),
+            "{fields}"
+        );
+
+        writer.abort();
+        sqlx::query("DELETE FROM projects WHERE id = $1")
+            .bind(project)
+            .execute(&db)
+            .await
+            .unwrap();
+    }
+
     fn gzip(data: &[u8]) -> Vec<u8> {
         use std::io::Write;
         let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());

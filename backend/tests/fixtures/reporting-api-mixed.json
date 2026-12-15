@@ -1,0 +1,11 @@
+[{"age":3,"body":{"blockedURL":"https://evil.example.net/skimmer.js","disposition":"enforce","documentURL":"https://shop.example.com/checkout","effectiveDirective":"script-src-elem","originalPolicy":"default-src 'self'; report-to csp"},"type":"csp-violation","url":"https://shop.example.com/checkout","user_agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36"},
+ {"age":3,"body":{"blockedURL":"https://evil.example.net/skimmer.js","destination":"script","documentURL":"https://shop.example.com/checkout","reportOnly":true},"type":"integrity-violation","url":"https://shop.example.com/checkout","user_agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36"},
+ {"age":3,"body":{"blockedURL":"https://img.partner.example/banner.png","destination":"image","disposition":"enforce","type":"corp"},"type":"coep","url":"https://shop.example.com/checkout","user_agent":"Mozilla/5.0"},
+ {"age":3,"body":{"disposition":"enforce","effectivePolicy":"same-origin","previousResponseURL":"https://pay.provider.example/","type":"navigation-from-response"},"type":"coop","url":"https://shop.example.com/checkout","user_agent":"Mozilla/5.0"},
+ {"age":3,"body":{"disposition":"report","featureId":"payment","sourceFile":"https://shop.example.com/static/pay.js"},"type":"permissions-policy-violation","url":"https://shop.example.com/checkout","user_agent":"Mozilla/5.0"},
+ {"age":3,"body":{"id":"UnloadHandler","message":"Unload event listeners are deprecated"},"type":"deprecation","url":"https://shop.example.com/checkout","user_agent":"Mozilla/5.0"},
+ {"age":3,"body":{"id":"HeavyAdIntervention","message":"Ad was removed"},"type":"intervention","url":"https://shop.example.com/checkout","user_agent":"Mozilla/5.0"},
+ {"age":3,"body":{"reason":"oom"},"type":"crash","url":"https://shop.example.com/checkout","user_agent":"Mozilla/5.0"},
+ {"age":3,"body":"not an object","type":"coep","url":"https://shop.example.com/checkout"},
+ {"type":"integrity-violation","url":"https://shop.example.com/checkout"},
+ "garbage", 42]

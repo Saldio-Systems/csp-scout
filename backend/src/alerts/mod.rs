@@ -208,7 +208,7 @@ pub struct Item {
     pub blocked_host: String,
     #[serde(default)]
     pub document_host: String,
-    /// Every issue type (ADR 0013): `csp` or `error`, its title and where it happened.
+    /// Every issue type (ADR 0013, 0025): `csp`, `integrity`, …, `error`, its title and where it happened.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub report_type: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -244,6 +244,7 @@ fn describe(trigger: &str, i: &Item) -> String {
     }
     // Error titles hold no raw values: they are parameterised at ingest (ADR 0016). Feedback
     // titles are the first line of the message, kept in both privacy levels (ADR 0024).
+    // Integrity, COEP, COOP and Permissions-Policy titles are built from report fields (ADR 0025).
     if i.report_type != "csp" {
         return match i.culprit.as_str() {
             "" => i.title.clone(),
@@ -496,6 +497,26 @@ mod tests {
         assert_eq!(
             m.title,
             "[Shop] New issue: TypeError: x of <int> in app/cart.js in addItem"
+        );
+    }
+
+    #[test]
+    fn integrity_issues_use_title_and_page() {
+        let item = Item {
+            issue_id: Some(8),
+            report_type: "integrity".into(),
+            directive: "script".into(),
+            blocked_kind: "host".into(),
+            blocked_host: "cdn.example.net".into(),
+            document_host: "shop.example.com".into(),
+            title: "script without integrity: cdn.example.net".into(),
+            culprit: "shop.example.com".into(),
+            level: "warning".into(),
+        };
+        let m = event_message(&ctx(None), "issue.new", vec![item]);
+        assert_eq!(
+            m.title,
+            "[Shop] New issue: script without integrity: cdn.example.net in shop.example.com"
         );
     }
 

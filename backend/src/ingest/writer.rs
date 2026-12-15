@@ -16,7 +16,7 @@ pub const BATCH: usize = 1000;
 pub const FLUSH_EVERY: Duration = Duration::from_millis(250);
 /// Valkey pub/sub channel with one `Summary` per written batch.
 pub const CHANNEL: &str = "cspscout:ingest";
-/// Rows per statement; 31 columns x 1000 stays far below the 65535-parameter limit.
+/// Rows per statement; 32 columns x 1000 stays far below the 65535-parameter limit.
 const CHUNK: usize = 1000;
 
 #[derive(Serialize, Default, Debug)]
@@ -347,14 +347,20 @@ fn aggregate<'a, K: Ord, I: IntoIterator<Item = K>>(
     m.into_iter().map(|(k, (v, a))| (k, v, a)).collect()
 }
 
-/// `{directive} blocked {host or kind}`, as the alerts always described a CSP issue.
-fn csp_title(v: &Violation) -> String {
+/// CSP: `{directive} blocked {host or kind}`, as the alerts always described a CSP issue.
+/// The other report types say what was violated in their own words (ADR 0025).
+fn title(v: &Violation) -> String {
     let what = if v.blocked_host.is_empty() {
         v.blocked_kind
     } else {
         v.blocked_host.as_str()
     };
-    format!("{} blocked {what}", v.directive)
+    match v.report_type {
+        "csp" => format!("{} blocked {what}", v.directive),
+        "integrity" => format!("{} without integrity: {what}", v.directive),
+        "permissions-policy" => format!("{} not allowed", v.directive),
+        t => format!("{} {}: {what}", t.to_ascii_uppercase(), v.directive),
+    }
 }
 
 async fn upsert_issues(
@@ -384,19 +390,20 @@ async fn upsert_issues(
     let mut latest = None;
     for chunk in rows.chunks(CHUNK) {
         let mut q = QueryBuilder::<Postgres>::new(
-            "INSERT INTO issues (project_id, fingerprint, directive, blocked_kind, blocked_host,
-             document_host, source_file, title, culprit, first_seen, last_seen, report_count,
-             first_release, last_release) ",
+            "INSERT INTO issues (project_id, fingerprint, report_type, directive, blocked_kind,
+             blocked_host, document_host, source_file, title, culprit, first_seen, last_seen,
+             report_count, first_release, last_release) ",
         );
         q.push_values(chunk, |mut b, ((_, fp), v, a)| {
             b.push_bind(v.project_id)
                 .push_bind(fp)
+                .push_bind(v.report_type)
                 .push_bind(&v.directive)
                 .push_bind(v.blocked_kind)
                 .push_bind(&v.blocked_host)
                 .push_bind(&v.document_host)
                 .push_bind(&v.source_file)
-                .push_bind(csp_title(v))
+                .push_bind(title(v))
                 .push_bind(&v.document_host)
                 .push_bind(a.first)
                 .push_bind(a.last)
@@ -425,8 +432,8 @@ async fn upsert_issues(
             let issue = NewIssue {
                 id: u.id,
                 project_id: u.project_id,
-                report_type: "csp",
-                title: csp_title(v),
+                report_type: v.report_type,
+                title: title(v),
                 culprit: v.document_host.clone(),
                 level: "warning".into(),
             };
@@ -460,7 +467,7 @@ async fn insert_reports(
 ) -> Result<(), sqlx::Error> {
     for chunk in batch.chunks(CHUNK) {
         let mut q = QueryBuilder::<Postgres>::new(
-            "INSERT INTO reports (project_id, issue_id, received_at, format, disposition, directive,
+            "INSERT INTO reports (project_id, issue_id, received_at, format, report_type, disposition, directive,
              blocked_kind, blocked_host, blocked_uri, document_host, document_path, referrer,
              source_file, line_no, column_no, sample, status_code, policy_hash, user_agent, browser,
              browser_version, os, device, language, age_ms, reporter, env, release, tags, is_noise,
@@ -474,6 +481,7 @@ async fn insert_reports(
                 .push_bind(issue)
                 .push_bind(v.received_at)
                 .push_bind(v.format)
+                .push_bind(v.report_type)
                 .push_bind(v.disposition)
                 .push_bind(&v.directive)
                 .push_bind(v.blocked_kind)
@@ -569,6 +577,7 @@ async fn upsert_dim_values(
 ) -> Result<Vec<(i64, String)>, sqlx::Error> {
     let rows = aggregate(batch, |v| {
         [
+            ("report_type", v.report_type),
             ("directive", v.directive.as_str()),
             ("blocked_kind", v.blocked_kind),
             ("blocked_host", v.blocked_host.as_str()),
