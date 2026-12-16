@@ -1,6 +1,6 @@
 # 0027. Store policies with masked nonces, and delete them with their reports
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-15
 
 ## Context

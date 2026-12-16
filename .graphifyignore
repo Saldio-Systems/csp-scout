@@ -1,0 +1,6 @@
+# Third-party agent skills: not project knowledge
+.agents/skills/
+# Images: brand assets and screenshots add little to the graph
+*.png
+*.gif
+*.svg
