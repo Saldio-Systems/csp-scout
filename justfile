@@ -23,7 +23,7 @@ dev-deps:
 
 # Backend locally against the dev-deps containers (credentials from .env); login root / root
 [working-directory: 'backend']
-dev-backend $PGHOST="127.0.0.1" $PGUSER=env("POSTGRES_USER", "cspscout") $PGPASSWORD=env("POSTGRES_PASSWORD", "") $PGDATABASE=env("POSTGRES_DB", "cspscout") $PGSSLMODE="disable" $VALKEY_URL="redis://127.0.0.1:6379" $SMTP_HOST="127.0.0.1" $SMTP_PORT="1025" $SMTP_TLS="none" $SMTP_FROM="CSP Scout <cspscout@example.org>" $DEV_ROOT_LOGIN="true":
+dev-backend $PGHOST="127.0.0.1" $PGUSER=env("POSTGRES_USER", "cspscout") $PGPASSWORD=env("POSTGRES_PASSWORD", "") $PGDATABASE=env("POSTGRES_DB", "cspscout") $PGSSLMODE="disable" $VALKEY_URL="redis://127.0.0.1:6379" $SMTP_HOST="127.0.0.1" $SMTP_PORT="1025" $SMTP_TLS="none" $SMTP_FROM="CSP Scout <cspscout@example.org>" $DEV_ROOT_LOGIN="true" $BIND_ADDR="127.0.0.1:8080":
     cargo run
 
 [working-directory: 'frontend']

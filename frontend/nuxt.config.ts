@@ -34,8 +34,8 @@ export default defineNuxtConfig({
   nitro: {
     // Dev only (containers: Envoy). Host stays as the browser sent it, or the CSRF origin check fails.
     devProxy: {
-      '/api': { target: 'http://localhost:8080/api', changeOrigin: false },
-      '/r': { target: 'http://localhost:8080/r', changeOrigin: false },
+      '/api': { target: 'http://127.0.0.1:8080/api', changeOrigin: false },
+      '/r': { target: 'http://127.0.0.1:8080/r', changeOrigin: false },
     },
   },
 })

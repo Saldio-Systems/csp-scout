@@ -85,7 +85,7 @@ async fn main() {
         .await
         .expect("default project");
     db::ensure_ui_project(&db).await.expect("ui project");
-    auth::bootstrap_root(&db, auth::dev_root_login())
+    auth::bootstrap_root(&db, auth::dev_root_login(&addr))
         .await
         .expect("root user");
 

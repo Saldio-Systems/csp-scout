@@ -120,10 +120,35 @@ fn valid_username(u: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b))
 }
 
-/// Local development only: a debug build (`cargo run`) with `DEV_ROOT_LOGIN=true`, as set by
-/// `just dev-backend`. Release builds (binaries, images) ignore the variable.
-pub fn dev_root_login() -> bool {
-    cfg!(debug_assertions) && std::env::var("DEV_ROOT_LOGIN").is_ok_and(|v| v == "true")
+/// Local development only: a debug build (`cargo run`) with `DEV_ROOT_LOGIN=true` that listens on a
+/// loopback address and uses a database on this machine (`PGHOST`), as `just dev-backend` does.
+/// Release builds (binaries, images) ignore the variable, and so does a backend reachable from the
+/// network or pointed at a remote database: root / root must never be either.
+pub fn dev_root_login(bind_addr: &str) -> bool {
+    if !(cfg!(debug_assertions) && std::env::var("DEV_ROOT_LOGIN").is_ok_and(|v| v == "true")) {
+        return false;
+    }
+    let pghost = std::env::var("PGHOST").unwrap_or_default();
+    let local = loopback(bind_addr) && local_db(&pghost);
+    if !local {
+        tracing::warn!(
+            bind_addr,
+            pghost,
+            "DEV_ROOT_LOGIN ignored: BIND_ADDR or PGHOST is not local"
+        );
+    }
+    local
+}
+
+/// Never reset `root` in a database on another machine. Unset PGHOST counts as not local.
+fn local_db(pghost: &str) -> bool {
+    matches!(pghost, "127.0.0.1" | "localhost" | "::1")
+}
+
+/// An IP literal only: a host name could resolve to anything.
+fn loopback(addr: &str) -> bool {
+    addr.parse::<std::net::SocketAddr>()
+        .is_ok_and(|a| a.ip().is_loopback())
 }
 
 /// Creates `root` on an empty database. Password from ROOT_PASSWORD, else generated and logged once.
@@ -690,6 +715,24 @@ mod tests {
         assert!(verify_password("correct horse battery staple".into(), Some(h.clone())).await);
         assert!(!verify_password("wrong".into(), Some(h)).await);
         assert!(!verify_password("anything".into(), None).await);
+    }
+
+    #[test]
+    fn dev_root_login_needs_a_loopback_address() {
+        assert!(loopback("127.0.0.1:8080") && loopback("[::1]:8080"));
+        for addr in [
+            "0.0.0.0:8080",
+            "[::]:8080",
+            "192.168.1.5:8080",
+            "localhost:8080",
+            "",
+        ] {
+            assert!(!loopback(addr), "{addr}");
+        }
+        assert!(local_db("127.0.0.1") && local_db("localhost") && local_db("::1"));
+        for host in ["", "db.example.org", "10.0.0.4", "/var/run/postgresql"] {
+            assert!(!local_db(host), "{host}");
+        }
     }
 
     #[test]
