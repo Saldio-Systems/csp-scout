@@ -16,12 +16,13 @@ We will read the five `utm_*` values from the page URL (`document-uri`) before i
 - Each value is URL-decoded and cut to 128 bytes; the first of a repeated key wins; empty values are not stored.
 - `utm_source`, `utm_medium` and `utm_campaign` are columns of `reports` (migration `0010`), filter fields and pick-list values. They are not rollup dimensions: a campaign filter reads raw reports, like `document_path`.
 - `utm_term` and `utm_content` go into `reports.tags` as `utm_term` and `utm_content` (filter `tag.utm_term`). They replace a sender tag of the same name from the report-uri.
+- The Campaigns page reads them through `POST /api/query/campaigns` (KPIs for the range and the previous range, one row per campaign, source and medium).
 - The values never change the issue fingerprint.
 - The same applies with `KEEP_QUERY_STRINGS=true`, and to every report type that has a page URL.
 
 ## Consequences
 
-- Positive: campaign analytics (dashboard panel, filters, report drawer) without keeping any other query parameter.
+- Positive: campaign analytics (Campaigns page, dashboard panel, filters, report drawer) without keeping any other query parameter.
 - Negative: UTM values are free text chosen by whoever built the link. A link that puts personal data into a UTM value (an e-mail address in `utm_content`, say) gets it stored for the report retention. There is no switch to turn this off.
 - Negative: campaign queries over long ranges read raw reports and are slower than rollup queries.
 - Follow-ups: a per-project switch to drop UTM values, if an operator needs it; rollup columns if campaign panels become slow.

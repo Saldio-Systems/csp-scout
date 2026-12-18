@@ -139,6 +139,7 @@ pub fn routes() -> axum::Router<AppState> {
         .route("/api/query/timeseries", post(query::timeseries))
         .route("/api/query/topn", post(query::topn))
         .route("/api/query/new", post(query::new_values))
+        .route("/api/query/campaigns", post(query::campaigns))
         .route("/api/facets/{field}", post(query::facets))
         .route("/api/fields", get(query::fields))
         .route("/api/reports", post(query::list_reports))

@@ -109,7 +109,7 @@ Permissions-Policy: camera=();report-to=csp, geolocation=(), payment=(self)
 
 Permissions-Policy features without `report-to` report to the endpoint named `default`. Other types (`deprecation`, `intervention`, `crash`) are ignored; the response is still `204`. The decision is in [ADR 0025](docs/adr/0025-reporting-api-types-as-report-type.md).
 
-Privacy: query strings, credentials and fragments are removed from all stored URLs (`KEEP_QUERY_STRINGS=true` keeps query strings). Before the page URL's query is removed, its `utm_source`, `utm_medium` and `utm_campaign` values are kept as filter fields and `utm_term` and `utm_content` as the tags `tag.utm_term` and `tag.utm_content`, each cut to 128 bytes ([ADR 0028](docs/adr/0028-keep-utm-values-of-page-urls.md)). IP addresses are never stored, only `HMAC(secret key, day, IP)`. The same visitor can be counted within one UTC day, but not across days.
+Privacy: query strings, credentials and fragments are removed from all stored URLs (`KEEP_QUERY_STRINGS=true` keeps query strings). Before the page URL's query is removed, its `utm_source`, `utm_medium` and `utm_campaign` values are kept as filter fields and `utm_term` and `utm_content` as the tags `tag.utm_term` and `tag.utm_content`, each cut to 128 bytes ([ADR 0028](docs/adr/0028-keep-utm-values-of-page-urls.md)). The **Campaigns** page shows KPIs, top lists and a breakdown per campaign, source and medium for this traffic. IP addresses are never stored, only `HMAC(secret key, day, IP)`. The same visitor can be counted within one UTC day, but not across days.
 
 ## Sentry SDKs
 

@@ -2,13 +2,13 @@
 import type { EChartsOption } from 'echarts'
 import type { TimeSeries } from '~/utils/types'
 
-/** `markers`: vertical lines at these times, e.g. where a new policy was first seen. */
-const props = withDefaults(defineProps<{ title?: string; groupBy?: string | null; height?: string; compact?: boolean; markers?: { t: string; label: string }[] }>(), {
+/** `markers`: vertical lines at these times, e.g. where a new policy was first seen. `extra`: merged into the request body. */
+const props = withDefaults(defineProps<{ title?: string; groupBy?: string | null; height?: string; compact?: boolean; markers?: { t: string; label: string }[]; extra?: Record<string, unknown> }>(), {
   title: t('timeseries.title'), groupBy: 'directive', height: '280px',
 })
 const { body, setRange, addCond } = useScope()
 const { data, error, loading } = usePanel(() =>
-  api<TimeSeries>('/api/query/timeseries', { body: { ...body.value, group_by: props.groupBy, top: 6 } }),
+  api<TimeSeries>('/api/query/timeseries', { body: { ...body.value, group_by: props.groupBy, top: 6, ...props.extra } }),
 )
 defineExpose({ data })
 

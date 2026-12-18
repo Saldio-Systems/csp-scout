@@ -1197,6 +1197,31 @@ mod tests {
         top["field"] = json!("utm_campaign");
         let top = api(addr, "POST", "/api/query/topn", &c, top).await.json();
         assert_eq!(top[0]["value"], "Winter Sale", "{top}");
+        let all = json!({ "project": project, "from": now - chrono::TimeDelta::hours(1), "to": now + chrono::TimeDelta::minutes(1) });
+        let camp = api(addr, "POST", "/api/query/campaigns", &c, all)
+            .await
+            .json();
+        assert_eq!(camp["current"]["reports"], 1, "{camp}");
+        assert_eq!(camp["current"]["campaign_reports"], 1, "{camp}");
+        assert_eq!(camp["current"]["campaigns"], 1, "{camp}");
+        assert_eq!(camp["current"]["enforce"], 1, "{camp}");
+        assert_eq!(camp["current"]["blocked_hosts"], 1, "{camp}");
+        assert_eq!(camp["previous"]["campaign_reports"], 0, "{camp}");
+        let row = &camp["rows"][0];
+        assert_eq!(
+            (
+                &row["campaign"],
+                &row["source"],
+                &row["medium"],
+                &row["reports"]
+            ),
+            (
+                &json!("Winter Sale"),
+                &json!("news"),
+                &json!("email"),
+                &json!(1)
+            )
+        );
 
         writer.abort();
         sqlx::query("DELETE FROM projects WHERE id = $1")
