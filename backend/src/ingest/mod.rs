@@ -203,7 +203,12 @@ pub struct Violation {
     pub reporter: Vec<u8>,
     pub env: String,
     pub release: String,
+    /// Sender tags, plus `utm_term` and `utm_content` of the page URL.
     pub tags: Value,
+    /// From the page URL's query before it is stripped (ADR 0028); never part of the fingerprint.
+    pub utm_source: String,
+    pub utm_medium: String,
+    pub utm_campaign: String,
     pub is_noise: bool,
     pub fingerprint: Vec<u8>,
     pub raw: Value,
@@ -299,6 +304,13 @@ pub fn normalize(
         (enrich::sha256(text.as_bytes()), text)
     });
     let non_empty = |s: &str, max: usize| (!s.trim().is_empty()).then(|| truncate(s, max));
+    let utm = enrich::utm(&r.document_uri);
+    let mut tags = sender.tags.clone();
+    for (k, v) in [("utm_term", utm.term), ("utm_content", utm.content)] {
+        if !v.is_empty() {
+            tags.insert(k.into(), Value::String(v));
+        }
+    }
 
     Violation {
         project_id,
@@ -337,7 +349,10 @@ pub fn normalize(
         reporter,
         env: sender.env.clone(),
         release: sender.release.clone(),
-        tags: Value::Object(sender.tags.clone()),
+        tags: Value::Object(tags),
+        utm_source: utm.source,
+        utm_medium: utm.medium,
+        utm_campaign: utm.campaign,
         is_noise,
         fingerprint,
         raw: raw_json(r.body, strip_query),
@@ -730,6 +745,38 @@ mod tests {
             ("Safari", "mixed-content")
         );
         assert!(vs[1].user_agent.contains("Safari"));
+    }
+
+    #[test]
+    fn utm_values_are_kept_while_the_query_goes() {
+        let body = String::from_utf8(
+            include_bytes!("../../tests/fixtures/chrome-legacy-host.json").to_vec(),
+        )
+        .unwrap();
+        let plain = &run(body.as_bytes())[0];
+        let with_utm = body.replace(
+            "?step=2&",
+            "?utm_source=news&utm_medium=email&utm_campaign=Winter%20Sale&utm_term=csp&utm_content=top&step=2&",
+        );
+        let v = &run(with_utm.as_bytes())[0];
+        assert_eq!(
+            (
+                v.utm_source.as_str(),
+                v.utm_medium.as_str(),
+                v.utm_campaign.as_str()
+            ),
+            ("news", "email", "Winter Sale")
+        );
+        assert_eq!(
+            (v.tags["utm_term"].as_str(), v.tags["utm_content"].as_str()),
+            (Some("csp"), Some("top"))
+        );
+        assert_eq!(v.tags["team"], "shop");
+        assert_eq!(v.document_path, "/checkout");
+        assert!(!v.raw.to_string().contains("utm_"), "{}", v.raw);
+        assert_eq!(v.fingerprint, plain.fingerprint);
+        assert_eq!(plain.utm_campaign, "");
+        assert!(plain.tags.get("utm_term").is_none());
     }
 
     #[test]

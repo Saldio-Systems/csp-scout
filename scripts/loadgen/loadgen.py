@@ -52,6 +52,9 @@ VIOLATIONS = [
 ]
 # Rare but important: a card skimmer appears on checkout pages.
 SKIMMER = ("connect-src", "https://cdn-analytics-stats.xyz/c.php", "https://cdn-analytics-stats.xyz/loader.js")
+# Query of the page URL: most visits carry no campaign.
+CAMPAIGNS = ["", "", "", "utm_source=newsletter&utm_medium=email&utm_campaign=winter-sale&",
+             "utm_source=google&utm_medium=cpc&utm_campaign=brand&utm_term=csp+scout&"]
 NEW_ORIGINS = ["https://cdn.jsdelivr.net/npm/x@1/dist/x.min.js", "https://unpkg.com/lib@2/lib.js",
                "https://static.hotjar.com/c/hotjar-1.js", "https://js.stripe.com/v3/"]
 
@@ -63,7 +66,7 @@ def pick(items, weight_index):
 def report(args):
     host, paths = random.choice(SITES)
     path = random.choice(paths)
-    doc = f"https://{host}{path}?utm_source=mail&session=s3cret{random.randint(1, 9999)}"
+    doc = f"https://{host}{path}?{random.choice(CAMPAIGNS)}session=s3cret{random.randint(1, 9999)}"
     if args.skimmer and path.startswith("/checkout") and random.random() < 0.15:
         directive, blocked, source, sample = *SKIMMER, None
     elif random.random() < args.new_origin_rate:

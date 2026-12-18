@@ -85,6 +85,10 @@ pub const FIELDS: &[FieldDef] = &[
     // Not a rollup dimension: a type filter reads raw reports (ADR 0025).
     f("report_type", "Report type", false, Kind::Text, true),
     f("status_code", "HTTP status", false, Kind::Int, true),
+    // From the page URL (ADR 0028); utm_term and utm_content are tags.
+    f("utm_source", "Campaign source", false, Kind::Text, true),
+    f("utm_medium", "Campaign medium", false, Kind::Text, true),
+    f("utm_campaign", "Campaign", false, Kind::Text, true),
     f("issue_id", "Issue", false, Kind::Int, false),
 ];
 
@@ -1131,7 +1135,7 @@ pub async fn report_detail(
                 r.blocked_host, r.blocked_uri, r.document_host, r.document_path, r.referrer, r.source_file, r.line_no,
                 r.column_no, r.sample, r.status_code, r.user_agent, r.browser, r.browser_version, r.os, r.device,
                 r.language, r.age_ms, r.env, r.release, r.tags, r.is_noise, r.raw, p.policy, i.status, r.reporter,
-                r.report_type
+                r.report_type, r.utm_source, r.utm_medium, r.utm_campaign
          FROM reports r
          LEFT JOIN policies p ON p.project_id = r.project_id AND p.hash = r.policy_hash
          LEFT JOIN issues i ON i.id = r.issue_id
@@ -1160,6 +1164,8 @@ pub async fn report_detail(
         // Short, day-scoped visitor id: enough to see "same visitor", useless for tracking.
         "reporter": reporter.map(|r| crate::ingest::hex(&r[..4])),
         "report_type": row.get::<String, _>(33),
+        "utm_source": row.get::<String, _>(34), "utm_medium": row.get::<String, _>(35),
+        "utm_campaign": row.get::<String, _>(36),
     })))
 }
 

@@ -58,6 +58,37 @@ pub fn clean_url(raw: &str, strip_query: bool) -> Option<CleanUrl> {
     })
 }
 
+#[derive(Default, Debug, PartialEq)]
+pub struct Utm {
+    pub source: String,
+    pub medium: String,
+    pub campaign: String,
+    pub term: String,
+    pub content: String,
+}
+
+/// The `utm_*` values of a page URL, decoded and cut to 128 bytes; the first of a repeated key wins.
+pub fn utm(raw: &str) -> Utm {
+    let mut out = Utm::default();
+    let Ok(u) = Url::parse(raw.trim()) else {
+        return out;
+    };
+    for (k, v) in u.query_pairs() {
+        let slot = match k.as_ref() {
+            "utm_source" => &mut out.source,
+            "utm_medium" => &mut out.medium,
+            "utm_campaign" => &mut out.campaign,
+            "utm_term" => &mut out.term,
+            "utm_content" => &mut out.content,
+            _ => continue,
+        };
+        if slot.is_empty() {
+            *slot = truncate(v.trim(), 128);
+        }
+    }
+    out
+}
+
 /// A URL as stored: cleaned when it parses, otherwise only cut to length.
 pub fn clean_or_cut(raw: &str, strip_query: bool) -> String {
     clean_url(raw, strip_query).map_or_else(|| truncate(raw.trim(), MAX_URL), |u| u.full)
@@ -284,6 +315,46 @@ mod tests {
         let kept = clean_url("https://shop.example.com/a?x=1", false).unwrap();
         assert_eq!(kept.full, "https://shop.example.com/a?x=1");
         assert!(clean_url("inline", true).is_none());
+    }
+
+    #[test]
+    fn utm_values_from_page_urls() {
+        let all = utm(
+            "https://shop.example.com/a?utm_source=news&utm_medium=email&utm_campaign=winter&utm_term=csp&utm_content=top&session=s3cret",
+        );
+        assert_eq!(
+            all,
+            Utm {
+                source: "news".into(),
+                medium: "email".into(),
+                campaign: "winter".into(),
+                term: "csp".into(),
+                content: "top".into(),
+            }
+        );
+        let partial = utm("https://shop.example.com/?utm_campaign=brand&x=1");
+        assert_eq!(
+            (partial.campaign.as_str(), partial.source.as_str()),
+            ("brand", "")
+        );
+        assert_eq!(utm("https://shop.example.com/a?x=1"), Utm::default());
+        assert_eq!(utm("not a url"), Utm::default());
+        let encoded =
+            utm("https://a.example/?utm_campaign=Winter%20Sale%20%C3%A4&utm_term=csp+scout");
+        assert_eq!(
+            (encoded.campaign.as_str(), encoded.term.as_str()),
+            ("Winter Sale ä", "csp scout")
+        );
+        let repeated = utm("https://a.example/?utm_source=first&utm_source=second&utm_medium=");
+        assert_eq!(
+            (repeated.source.as_str(), repeated.medium.as_str()),
+            ("first", "")
+        );
+        let long = utm(&format!(
+            "https://a.example/?utm_content={}",
+            "é".repeat(100)
+        ));
+        assert_eq!(long.content.len(), 128);
     }
 
     #[test]

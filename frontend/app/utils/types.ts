@@ -45,6 +45,7 @@ export interface ReportDetail extends ReportRow {
   project_id: number; format: string; referrer: string | null; line_no: number | null; column_no: number | null
   status_code: number | null; user_agent: string; language: string; age_ms: number | null
   tags: Record<string, string>; raw: unknown; policy: string | null; issue_status: string | null; reporter: string | null
+  utm_source: string; utm_medium: string; utm_campaign: string
 }
 
 export type IssueStatus = 'new' | 'investigating' | 'resolved' | 'archived' | 'regressed'

@@ -1107,6 +1107,105 @@ mod tests {
             .unwrap();
     }
 
+    /// #2: UTM values of the page URL are stored and queryable, the stored URL has no query.
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL and Valkey"]
+    async fn utm_end_to_end() {
+        let (db, valkey) = deps().await;
+        let (project, key) = new_project(&db).await;
+        let (st, rx) = state(db.clone(), valkey.clone());
+        let writer = tokio::spawn(ingest::writer::run(
+            rx,
+            db.clone(),
+            valkey,
+            st.ingest.clone(),
+        ));
+        let addr = spawn(st).await;
+        let body = String::from_utf8(
+            include_bytes!("../tests/fixtures/chrome-legacy-host.json").to_vec(),
+        )
+        .unwrap()
+        .replace(
+            "?step=2&",
+            "?utm_source=news&utm_medium=email&utm_campaign=Winter%20Sale&utm_term=csp&step=2&",
+        );
+        let r = send(addr, "POST", &format!("/r/{key}"), &[], body.as_bytes()).await;
+        assert_eq!(r.status, 204, "{}", r.body);
+        assert_eq!(
+            wait_for(
+                &db,
+                "SELECT count(*) FROM reports WHERE project_id = $1",
+                project,
+                1
+            )
+            .await,
+            1
+        );
+        let (path, raw, src, medium, campaign, term): (String, String, String, String, String, Option<String>) =
+            sqlx::query_as(
+                "SELECT document_path, raw::text, utm_source, utm_medium, utm_campaign, tags->>'utm_term'
+                 FROM reports WHERE project_id = $1",
+            )
+            .bind(project)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(path, "/checkout");
+        assert!(!raw.contains("utm_") && !raw.contains("s3cret"), "{raw}");
+        assert_eq!(
+            (
+                src.as_str(),
+                medium.as_str(),
+                campaign.as_str(),
+                term.as_deref()
+            ),
+            ("news", "email", "Winter Sale", Some("csp"))
+        );
+        assert_eq!(
+            scalar(&db, "SELECT count(*) FROM dim_values WHERE project_id = $1 AND field = 'utm_campaign' AND value = 'Winter Sale'", project).await,
+            1
+        );
+
+        let (viewer, pw) = new_user(&db, "viewer", false).await;
+        let c = login(addr, &viewer, &pw).await.cookie();
+        let now = chrono::Utc::now();
+        let scope = json!({ "project": project, "from": now - chrono::TimeDelta::hours(1), "to": now + chrono::TimeDelta::minutes(1),
+            "filter": { "and": [{ "field": "utm_campaign", "op": "eq", "value": "Winter Sale" }] } });
+        let reports = api(addr, "POST", "/api/reports", &c, scope.clone())
+            .await
+            .json();
+        let items = reports["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1, "{reports}");
+        let detail = api(
+            addr,
+            "GET",
+            &format!("/api/reports/{}", items[0]["id"]),
+            &c,
+            Value::Null,
+        )
+        .await
+        .json();
+        assert_eq!(
+            (
+                &detail["utm_source"],
+                &detail["utm_medium"],
+                &detail["utm_campaign"]
+            ),
+            (&json!("news"), &json!("email"), &json!("Winter Sale"))
+        );
+        let mut top = scope;
+        top["field"] = json!("utm_campaign");
+        let top = api(addr, "POST", "/api/query/topn", &c, top).await.json();
+        assert_eq!(top[0]["value"], "Winter Sale", "{top}");
+
+        writer.abort();
+        sqlx::query("DELETE FROM projects WHERE id = $1")
+            .bind(project)
+            .execute(&db)
+            .await
+            .unwrap();
+    }
+
     fn gzip(data: &[u8]) -> Vec<u8> {
         use std::io::Write;
         let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
