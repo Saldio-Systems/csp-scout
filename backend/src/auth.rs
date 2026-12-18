@@ -120,8 +120,29 @@ fn valid_username(u: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b))
 }
 
+/// Local development only: a debug build (`cargo run`) with `DEV_ROOT_LOGIN=true`, as set by
+/// `just dev-backend`. Release builds (binaries, images) ignore the variable.
+pub fn dev_root_login() -> bool {
+    cfg!(debug_assertions) && std::env::var("DEV_ROOT_LOGIN").is_ok_and(|v| v == "true")
+}
+
 /// Creates `root` on an empty database. Password from ROOT_PASSWORD, else generated and logged once.
-pub async fn bootstrap_root(db: &PgPool) -> Result<(), sqlx::Error> {
+/// With `dev_root` (see `dev_root_login`): `root` / `root` on every start, enabled, admin, no forced change.
+pub async fn bootstrap_root(db: &PgPool, dev_root: bool) -> Result<(), sqlx::Error> {
+    if dev_root {
+        let hash = hash_password("root".into()).await;
+        sqlx::query(
+            "INSERT INTO users (username, password_hash, role, must_change_password)
+             VALUES ('root', $1, 'admin', false)
+             ON CONFLICT (username) DO UPDATE SET password_hash = EXCLUDED.password_hash,
+                 role = 'admin', must_change_password = false, disabled_at = NULL",
+        )
+        .bind(hash)
+        .execute(db)
+        .await?;
+        tracing::warn!("DEV_ROOT_LOGIN: user 'root' has the password 'root' (debug build only)");
+        return Ok(());
+    }
     let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users)")
         .fetch_one(db)
         .await?;

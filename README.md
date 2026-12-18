@@ -143,10 +143,12 @@ Each project has a privacy level for Sentry data (admins only, audited, [ADR 001
 
 ```sh
 just dev-deps       # DB and Valkey in containers, on 127.0.0.1
-just dev-backend    # cargo run, port 8080, credentials from .env
+just dev-backend    # cargo run, port 8080, credentials from .env, login root / root
 just dev-frontend   # nuxt dev, port 3000, proxies /api to :8080
 just test-db        # integration tests against the dev-deps DB and Valkey
 ```
+
+`just dev-backend` sets `DEV_ROOT_LOGIN=true`: on every start the backend sets the user `root` to the password `root`, admin, enabled and without a forced password change. Only debug builds (`cargo run`) read this variable; release binaries and images ignore it.
 
 Migrations live in `backend/migrations/`. They are plain SQL for PostgreSQL 18 and are embedded in the binary. A new migration is a new file with a higher number; never change an existing one.
 
