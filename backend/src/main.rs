@@ -85,7 +85,9 @@ async fn main() {
         .await
         .expect("default project");
     db::ensure_ui_project(&db).await.expect("ui project");
-    auth::bootstrap_root(&db).await.expect("root user");
+    auth::bootstrap_root(&db, auth::dev_root_login())
+        .await
+        .expect("root user");
 
     let (ingest, rx) = ingest::Ingest::new(secret, ingest::Config::from_env());
     *ingest.noise_hosts.write().unwrap() = api::admin::load_settings(&db)
@@ -704,6 +706,23 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         got
+    }
+
+    /// `just dev-backend`: root / root on every start, even after the password was changed.
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL and Valkey"]
+    async fn dev_root_login_resets_root() {
+        let (db, valkey) = deps().await;
+        sqlx::query("UPDATE users SET password_hash = 'x', must_change_password = true, disabled_at = now() WHERE username = 'root'")
+            .execute(&db)
+            .await
+            .unwrap();
+        auth::bootstrap_root(&db, true).await.unwrap();
+        let (st, _rx) = state(db.clone(), valkey);
+        let addr = spawn(st).await;
+        let r = login(addr, "root", "root").await;
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert_eq!(r.json()["must_change_password"], false, "{}", r.body);
     }
 
     #[tokio::test]
