@@ -11,6 +11,9 @@ FROM docker.io/nginxinc/nginx-unprivileged:1.31-alpine-slim@sha256:a8cb0f33d51fa
 # Upstream rebuilds this base rarely: take the Alpine security fixes released since.
 USER root
 RUN apk upgrade --no-cache
+# shortcut: busybox from edge, because Alpine 3.24 aarch64 still lacks the fix for CVE-2026-38754/-124747 (r33);
+# drop this line once busybox >= 1.37.0-r33 is in 3.24/main/aarch64.
+RUN apk upgrade --no-cache --repository=https://dl-cdn.alpinelinux.org/alpine/edge/main busybox busybox-binsh ssl_client
 USER 101
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY headers.conf /etc/nginx/snippets/headers.conf
