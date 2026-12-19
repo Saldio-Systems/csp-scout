@@ -109,7 +109,7 @@ Permissions-Policy: camera=();report-to=csp, geolocation=(), payment=(self)
 
 Permissions-Policy features without `report-to` report to the endpoint named `default`. Other types (`deprecation`, `intervention`, `crash`) are ignored; the response is still `204`. The decision is in [ADR 0025](docs/adr/0025-reporting-api-types-as-report-type.md).
 
-Privacy: query strings, credentials and fragments are removed from all stored URLs (`KEEP_QUERY_STRINGS=true` keeps query strings). IP addresses are never stored, only `HMAC(secret key, day, IP)`. The same visitor can be counted within one UTC day, but not across days.
+Privacy: query strings, credentials and fragments are removed from all stored URLs (`KEEP_QUERY_STRINGS=true` keeps query strings). Before the page URL's query is removed, its `utm_source`, `utm_medium` and `utm_campaign` values are kept as filter fields and `utm_term` and `utm_content` as the tags `tag.utm_term` and `tag.utm_content`, each cut to 128 bytes ([ADR 0028](docs/adr/0028-keep-utm-values-of-page-urls.md)). The **Campaigns** page shows KPIs, top lists and a breakdown per campaign, source and medium for this traffic. IP addresses are never stored, only `HMAC(secret key, day, IP)`. The same visitor can be counted within one UTC day, but not across days.
 
 ## Sentry SDKs
 
@@ -143,10 +143,12 @@ Each project has a privacy level for Sentry data (admins only, audited, [ADR 001
 
 ```sh
 just dev-deps       # DB and Valkey in containers, on 127.0.0.1
-just dev-backend    # cargo run, port 8080, credentials from .env
+just dev-backend    # cargo run, port 8080, credentials from .env, login root / root
 just dev-frontend   # nuxt dev, port 3000, proxies /api to :8080
 just test-db        # integration tests against the dev-deps DB and Valkey
 ```
+
+`just dev-backend` listens on `127.0.0.1:8080` only and sets `DEV_ROOT_LOGIN=true`: on every start the backend sets the user `root` to the password `root`, admin, enabled and without a forced password change. Only debug builds (`cargo run`) that listen on a loopback address (`BIND_ADDR`) and use a local database (`PGHOST` is `127.0.0.1`, `localhost` or `::1`) honour this variable; release binaries, images, a backend reachable from the network and one pointed at a remote database ignore it.
 
 Migrations live in `backend/migrations/`. They are plain SQL for PostgreSQL 18 and are embedded in the binary. A new migration is a new file with a higher number; never change an existing one.
 

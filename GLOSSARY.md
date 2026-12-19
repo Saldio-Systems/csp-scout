@@ -45,3 +45,9 @@ _Avoid_: versions, changelog
 **Report-only coverage**:
 Which pages send their CSP reports in report-only mode, in enforce mode or in both.
 _Avoid_: dry run, audit mode
+
+## Reports
+
+**Campaign**:
+The marketing link a visitor followed to the page of a report, named by the `utm_*` parameters of the page URL (source, medium, campaign, term, content). Not a property of the visitor.
+_Avoid_: referrer (the page the visitor came from)

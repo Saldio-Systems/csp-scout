@@ -41,10 +41,20 @@ export interface ReportRow {
   browser_version: string; os: string; device: string; env: string; release: string; is_noise: boolean
   issue_id: number | null; sample: string | null
 }
+export interface CampaignKpi {
+  reports: number; campaign_reports: number; enforce: number; campaigns: number; sources: number
+  blocked_hosts: number; pages: number; issues: number; reporters: number
+}
+export interface CampaignRow {
+  campaign: string; source: string; medium: string; reports: number; enforce: number; blocked_hosts: number
+  pages: number; issues: number; reporters: number; first_seen: string; last_seen: string
+}
+export interface CampaignsResponse { current: CampaignKpi; previous: CampaignKpi; rows: CampaignRow[] }
 export interface ReportDetail extends ReportRow {
   project_id: number; format: string; referrer: string | null; line_no: number | null; column_no: number | null
   status_code: number | null; user_agent: string; language: string; age_ms: number | null
   tags: Record<string, string>; raw: unknown; policy: string | null; issue_status: string | null; reporter: string | null
+  utm_source: string; utm_medium: string; utm_campaign: string
 }
 
 export type IssueStatus = 'new' | 'investigating' | 'resolved' | 'archived' | 'regressed'

@@ -66,9 +66,10 @@ const empty = computed(() => cur.value && prev.value && !cur.value.total_with_no
           <TopList :title="t('dashboard.pages')" field="document_host" mono />
         </div>
 
-        <div class="grid gap-4 xl:grid-cols-2">
+        <div class="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
           <TopList :title="t('field.document_path')" field="document_path" mono :hint="t('dashboard.pathsHint')" />
           <TopList :title="t('dashboard.sourceFiles')" field="source_file" mono skip-empty :hint="t('dashboard.sourceFilesHint')" />
+          <TopList :title="t('dashboard.campaigns')" field="utm_campaign" skip-empty :hint="t('dashboard.campaignsHint')" />
         </div>
 
         <div class="grid gap-4 md:grid-cols-2 xl:grid-cols-4">

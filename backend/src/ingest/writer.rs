@@ -16,7 +16,7 @@ pub const BATCH: usize = 1000;
 pub const FLUSH_EVERY: Duration = Duration::from_millis(250);
 /// Valkey pub/sub channel with one `Summary` per written batch.
 pub const CHANNEL: &str = "cspscout:ingest";
-/// Rows per statement; 32 columns x 1000 stays far below the 65535-parameter limit.
+/// Rows per statement; 35 columns x 1000 stays below the 65535-parameter limit.
 const CHUNK: usize = 1000;
 
 #[derive(Serialize, Default, Debug)]
@@ -470,8 +470,8 @@ async fn insert_reports(
             "INSERT INTO reports (project_id, issue_id, received_at, format, report_type, disposition, directive,
              blocked_kind, blocked_host, blocked_uri, document_host, document_path, referrer,
              source_file, line_no, column_no, sample, status_code, policy_hash, user_agent, browser,
-             browser_version, os, device, language, age_ms, reporter, env, release, tags, is_noise,
-             raw) ",
+             browser_version, os, device, language, age_ms, reporter, env, release, tags, utm_source,
+             utm_medium, utm_campaign, is_noise, raw) ",
         );
         q.push_values(chunk, |mut b, v| {
             let issue = issue_ids
@@ -507,6 +507,9 @@ async fn insert_reports(
                 .push_bind(&v.env)
                 .push_bind(&v.release)
                 .push_bind(&v.tags)
+                .push_bind(&v.utm_source)
+                .push_bind(&v.utm_medium)
+                .push_bind(&v.utm_campaign)
                 .push_bind(v.is_noise)
                 .push_bind(&v.raw);
         });
@@ -591,6 +594,9 @@ async fn upsert_dim_values(
             ("env", v.env.as_str()),
             ("release", v.release.as_str()),
             ("language", v.language.as_str()),
+            ("utm_source", v.utm_source.as_str()),
+            ("utm_medium", v.utm_medium.as_str()),
+            ("utm_campaign", v.utm_campaign.as_str()),
         ]
         .into_iter()
         .chain([("browser_version", v.browser_version.as_str())])

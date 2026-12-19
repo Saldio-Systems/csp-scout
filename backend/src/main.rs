@@ -85,7 +85,9 @@ async fn main() {
         .await
         .expect("default project");
     db::ensure_ui_project(&db).await.expect("ui project");
-    auth::bootstrap_root(&db).await.expect("root user");
+    auth::bootstrap_root(&db, auth::dev_root_login(&addr))
+        .await
+        .expect("root user");
 
     let (ingest, rx) = ingest::Ingest::new(secret, ingest::Config::from_env());
     *ingest.noise_hosts.write().unwrap() = api::admin::load_settings(&db)
@@ -706,6 +708,23 @@ mod tests {
         got
     }
 
+    /// `just dev-backend`: root / root on every start, even after the password was changed.
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL and Valkey"]
+    async fn dev_root_login_resets_root() {
+        let (db, valkey) = deps().await;
+        sqlx::query("UPDATE users SET password_hash = 'x', must_change_password = true, disabled_at = now() WHERE username = 'root'")
+            .execute(&db)
+            .await
+            .unwrap();
+        auth::bootstrap_root(&db, true).await.unwrap();
+        let (st, _rx) = state(db.clone(), valkey);
+        let addr = spawn(st).await;
+        let r = login(addr, "root", "root").await;
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert_eq!(r.json()["must_change_password"], false, "{}", r.body);
+    }
+
     #[tokio::test]
     #[ignore = "needs PostgreSQL and Valkey"]
     async fn health_and_ready_ok() {
@@ -1097,6 +1116,130 @@ mod tests {
                     && f["issue_only"] == false
                     && f["pick"] == true),
             "{fields}"
+        );
+
+        writer.abort();
+        sqlx::query("DELETE FROM projects WHERE id = $1")
+            .bind(project)
+            .execute(&db)
+            .await
+            .unwrap();
+    }
+
+    /// #2: UTM values of the page URL are stored and queryable, the stored URL has no query.
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL and Valkey"]
+    async fn utm_end_to_end() {
+        let (db, valkey) = deps().await;
+        let (project, key) = new_project(&db).await;
+        let (st, rx) = state(db.clone(), valkey.clone());
+        let writer = tokio::spawn(ingest::writer::run(
+            rx,
+            db.clone(),
+            valkey,
+            st.ingest.clone(),
+        ));
+        let addr = spawn(st).await;
+        let body = String::from_utf8(
+            include_bytes!("../tests/fixtures/chrome-legacy-host.json").to_vec(),
+        )
+        .unwrap()
+        .replace(
+            "?step=2&",
+            "?utm_source=news&utm_medium=email&utm_campaign=Winter%20Sale&utm_term=csp&step=2&",
+        );
+        let r = send(addr, "POST", &format!("/r/{key}"), &[], body.as_bytes()).await;
+        assert_eq!(r.status, 204, "{}", r.body);
+        assert_eq!(
+            wait_for(
+                &db,
+                "SELECT count(*) FROM reports WHERE project_id = $1",
+                project,
+                1
+            )
+            .await,
+            1
+        );
+        let (path, raw, src, medium, campaign, term): (String, String, String, String, String, Option<String>) =
+            sqlx::query_as(
+                "SELECT document_path, raw::text, utm_source, utm_medium, utm_campaign, tags->>'utm_term'
+                 FROM reports WHERE project_id = $1",
+            )
+            .bind(project)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(path, "/checkout");
+        assert!(!raw.contains("utm_") && !raw.contains("s3cret"), "{raw}");
+        assert_eq!(
+            (
+                src.as_str(),
+                medium.as_str(),
+                campaign.as_str(),
+                term.as_deref()
+            ),
+            ("news", "email", "Winter Sale", Some("csp"))
+        );
+        assert_eq!(
+            scalar(&db, "SELECT count(*) FROM dim_values WHERE project_id = $1 AND field = 'utm_campaign' AND value = 'Winter Sale'", project).await,
+            1
+        );
+
+        let (viewer, pw) = new_user(&db, "viewer", false).await;
+        let c = login(addr, &viewer, &pw).await.cookie();
+        let now = chrono::Utc::now();
+        let scope = json!({ "project": project, "from": now - chrono::TimeDelta::hours(1), "to": now + chrono::TimeDelta::minutes(1),
+            "filter": { "and": [{ "field": "utm_campaign", "op": "eq", "value": "Winter Sale" }] } });
+        let reports = api(addr, "POST", "/api/reports", &c, scope.clone())
+            .await
+            .json();
+        let items = reports["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1, "{reports}");
+        let detail = api(
+            addr,
+            "GET",
+            &format!("/api/reports/{}", items[0]["id"]),
+            &c,
+            Value::Null,
+        )
+        .await
+        .json();
+        assert_eq!(
+            (
+                &detail["utm_source"],
+                &detail["utm_medium"],
+                &detail["utm_campaign"]
+            ),
+            (&json!("news"), &json!("email"), &json!("Winter Sale"))
+        );
+        let mut top = scope;
+        top["field"] = json!("utm_campaign");
+        let top = api(addr, "POST", "/api/query/topn", &c, top).await.json();
+        assert_eq!(top[0]["value"], "Winter Sale", "{top}");
+        let all = json!({ "project": project, "from": now - chrono::TimeDelta::hours(1), "to": now + chrono::TimeDelta::minutes(1) });
+        let camp = api(addr, "POST", "/api/query/campaigns", &c, all)
+            .await
+            .json();
+        assert_eq!(camp["current"]["reports"], 1, "{camp}");
+        assert_eq!(camp["current"]["campaign_reports"], 1, "{camp}");
+        assert_eq!(camp["current"]["campaigns"], 1, "{camp}");
+        assert_eq!(camp["current"]["enforce"], 1, "{camp}");
+        assert_eq!(camp["current"]["blocked_hosts"], 1, "{camp}");
+        assert_eq!(camp["previous"]["campaign_reports"], 0, "{camp}");
+        let row = &camp["rows"][0];
+        assert_eq!(
+            (
+                &row["campaign"],
+                &row["source"],
+                &row["medium"],
+                &row["reports"]
+            ),
+            (
+                &json!("Winter Sale"),
+                &json!("news"),
+                &json!("email"),
+                &json!(1)
+            )
         );
 
         writer.abort();

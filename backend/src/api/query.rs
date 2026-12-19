@@ -85,6 +85,10 @@ pub const FIELDS: &[FieldDef] = &[
     // Not a rollup dimension: a type filter reads raw reports (ADR 0025).
     f("report_type", "Report type", false, Kind::Text, true),
     f("status_code", "HTTP status", false, Kind::Int, true),
+    // From the page URL (ADR 0028); utm_term and utm_content are tags.
+    f("utm_source", "Campaign source", false, Kind::Text, true),
+    f("utm_medium", "Campaign medium", false, Kind::Text, true),
+    f("utm_campaign", "Campaign", false, Kind::Text, true),
     f("issue_id", "Issue", false, Kind::Int, false),
 ];
 
@@ -1035,6 +1039,96 @@ pub async fn new_values(
     Ok(Json(json!(items)))
 }
 
+// --- Campaigns (ADR 0028) ------------------------------------------------------------------
+
+/// A report that came through a marketing link: any UTM column is set.
+const HAS_UTM: &str = "(utm_source <> '' OR utm_medium <> '' OR utm_campaign <> '')";
+
+#[derive(Serialize, sqlx::FromRow)]
+pub struct CampaignKpi {
+    /// All reports in the selection, for the campaign share.
+    reports: i64,
+    campaign_reports: i64,
+    enforce: i64,
+    campaigns: i64,
+    sources: i64,
+    blocked_hosts: i64,
+    pages: i64,
+    issues: i64,
+    reporters: i64,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+pub struct CampaignRow {
+    campaign: String,
+    source: String,
+    medium: String,
+    reports: i64,
+    enforce: i64,
+    blocked_hosts: i64,
+    pages: i64,
+    issues: i64,
+    reporters: i64,
+    first_seen: DateTime<Utc>,
+    last_seen: DateTime<Utc>,
+}
+
+async fn campaign_kpi(s: &AppState, scope: &Scope) -> ApiResult<CampaignKpi> {
+    let select = format!(
+        "count(*)::bigint AS reports,
+         count(*) FILTER (WHERE {HAS_UTM})::bigint AS campaign_reports,
+         count(*) FILTER (WHERE {HAS_UTM} AND disposition = 'enforce')::bigint AS enforce,
+         count(DISTINCT NULLIF(utm_campaign, ''))::bigint AS campaigns,
+         count(DISTINCT NULLIF(utm_source, ''))::bigint AS sources,
+         count(DISTINCT NULLIF(blocked_host, '')) FILTER (WHERE {HAS_UTM})::bigint AS blocked_hosts,
+         count(DISTINCT document_host || document_path) FILTER (WHERE {HAS_UTM})::bigint AS pages,
+         count(DISTINCT issue_id) FILTER (WHERE {HAS_UTM})::bigint AS issues,
+         count(DISTINCT reporter) FILTER (WHERE {HAS_UTM})::bigint AS reporters"
+    );
+    Ok(base(&select, Source::Reports, scope)?
+        .build_query_as()
+        .fetch_one(&s.db)
+        .await?)
+}
+
+/// KPIs of the campaign traffic (current and previous range) and one row per
+/// campaign, source and medium. Raw reports: UTM values are not rollup dimensions.
+pub async fn campaigns(
+    State(s): State<AppState>,
+    _auth: Auth,
+    Json(body): Json<Value>,
+) -> ApiResult<Json<Value>> {
+    let st = &s;
+    cached(st, "campaigns", body, |scope: Scope| async move {
+        scope.check()?;
+        let mut q = base(
+            "utm_campaign AS campaign, utm_source AS source, utm_medium AS medium,
+             count(*)::bigint AS reports,
+             count(*) FILTER (WHERE disposition = 'enforce')::bigint AS enforce,
+             count(DISTINCT NULLIF(blocked_host, ''))::bigint AS blocked_hosts,
+             count(DISTINCT document_host || document_path)::bigint AS pages,
+             count(DISTINCT issue_id)::bigint AS issues,
+             count(DISTINCT reporter)::bigint AS reporters,
+             min(received_at) AS first_seen, max(received_at) AS last_seen",
+            Source::Reports,
+            &scope,
+        )?;
+        q.push(format!(
+            " AND {HAS_UTM} GROUP BY 1, 2, 3 ORDER BY 4 DESC, 1, 2, 3 LIMIT 100"
+        ));
+        let prev = scope.previous();
+        let (current, previous, rows) =
+            tokio::try_join!(campaign_kpi(st, &scope), campaign_kpi(st, &prev), async {
+                q.build_query_as::<CampaignRow>()
+                    .fetch_all(&st.db)
+                    .await
+                    .map_err(ApiError::from)
+            },)?;
+        Ok(json!({ "current": current, "previous": previous, "rows": rows }))
+    })
+    .await
+}
+
 // --- Reports ---------------------------------------------------------------------------
 
 #[derive(Deserialize)]
@@ -1131,7 +1225,7 @@ pub async fn report_detail(
                 r.blocked_host, r.blocked_uri, r.document_host, r.document_path, r.referrer, r.source_file, r.line_no,
                 r.column_no, r.sample, r.status_code, r.user_agent, r.browser, r.browser_version, r.os, r.device,
                 r.language, r.age_ms, r.env, r.release, r.tags, r.is_noise, r.raw, p.policy, i.status, r.reporter,
-                r.report_type
+                r.report_type, r.utm_source, r.utm_medium, r.utm_campaign
          FROM reports r
          LEFT JOIN policies p ON p.project_id = r.project_id AND p.hash = r.policy_hash
          LEFT JOIN issues i ON i.id = r.issue_id
@@ -1160,6 +1254,8 @@ pub async fn report_detail(
         // Short, day-scoped visitor id: enough to see "same visitor", useless for tracking.
         "reporter": reporter.map(|r| crate::ingest::hex(&r[..4])),
         "report_type": row.get::<String, _>(33),
+        "utm_source": row.get::<String, _>(34), "utm_medium": row.get::<String, _>(35),
+        "utm_campaign": row.get::<String, _>(36),
     })))
 }
 
