@@ -22,9 +22,9 @@ The [GitHub Release](https://github.com/Saldio-Systems/csp-scout/releases) also 
 
 ```sh
 sha256sum -c SHA256SUMS --ignore-missing
-gh attestation verify cspscout-v0.4.0-x86_64-unknown-linux-musl.tar.gz -R Saldio-Systems/csp-scout
-gh attestation verify oci://ghcr.io/saldio-systems/csp-scout-backend:0.4.0 -R Saldio-Systems/csp-scout
-docker buildx imagetools inspect ghcr.io/saldio-systems/csp-scout-backend:0.4.0 --format '{{ json .SBOM }}'
+gh attestation verify cspscout-v0.5.0-x86_64-unknown-linux-musl.tar.gz -R Saldio-Systems/csp-scout
+gh attestation verify oci://ghcr.io/saldio-systems/csp-scout-backend:0.5.0 -R Saldio-Systems/csp-scout
+docker buildx imagetools inspect ghcr.io/saldio-systems/csp-scout-backend:0.5.0 --format '{{ json .SBOM }}'
 ```
 
 How releases are made: [releasing.md](releasing.md).
