@@ -38,7 +38,7 @@ The screenshots show 14 days of generated demo data for `shop.example.com`, `www
 | Backend | Rust (axum) | `backend/` |
 | Frontend | Nuxt 4 (SPA), served by nginx | `frontend/` |
 | Edge proxy | Envoy: `/api/` and `/r/` go to the backend, everything else to the frontend | `deploy/envoy/` |
-| Database | PostgreSQL 18 | – |
+| Database | PostgreSQL 18 or newer (Compose runs 19) | – |
 | Cache and realtime | Valkey | – |
 
 How a CSP report travels from the browser into the database:
@@ -150,11 +150,11 @@ just test-db        # integration tests against the dev-deps DB and Valkey
 
 `just dev-backend` listens on `127.0.0.1:8080` only and sets `DEV_ROOT_LOGIN=true`: on every start the backend sets the user `root` to the password `root`, admin, enabled and without a forced password change. Only debug builds (`cargo run`) that listen on a loopback address (`BIND_ADDR`) and use a local database (`PGHOST` is `127.0.0.1`, `localhost` or `::1`) honour this variable; release binaries, images, a backend reachable from the network and one pointed at a remote database ignore it.
 
-Migrations live in `backend/migrations/`. They are plain SQL for PostgreSQL 18 and are embedded in the binary. A new migration is a new file with a higher number; never change an existing one.
+Migrations live in `backend/migrations/`. They are plain SQL for PostgreSQL 18 or newer and are embedded in the binary. A new migration is a new file with a higher number; never change an existing one.
 
 ## External database
 
-Compose runs PostgreSQL 18 in a container. To use your own PostgreSQL 18 instead, set in `.env`:
+Compose runs PostgreSQL 19 in a container. To use your own PostgreSQL 18 or newer instead, set in `.env`:
 
 ```sh
 PGHOST=db.example.org
