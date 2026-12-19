@@ -1,6 +1,6 @@
 # Deploying CSP Scout
 
-CSP Scout has five parts: the backend (one Rust binary), the frontend (static files behind nginx), Envoy as the edge proxy, PostgreSQL 18 and Valkey. Envoy sends `/api/` and `/r/` to the backend and everything else to the frontend. Pick one way to run them:
+CSP Scout has five parts: the backend (one Rust binary), the frontend (static files behind nginx), Envoy as the edge proxy, PostgreSQL (18 or newer) and Valkey. Envoy sends `/api/` and `/r/` to the backend and everything else to the frontend. Pick one way to run them:
 
 | Way | For | Section |
 |---|---|---|
@@ -22,9 +22,9 @@ The [GitHub Release](https://github.com/Saldio-Systems/csp-scout/releases) also 
 
 ```sh
 sha256sum -c SHA256SUMS --ignore-missing
-gh attestation verify cspscout-v0.5.0-x86_64-unknown-linux-musl.tar.gz -R Saldio-Systems/csp-scout
-gh attestation verify oci://ghcr.io/saldio-systems/csp-scout-backend:0.5.0 -R Saldio-Systems/csp-scout
-docker buildx imagetools inspect ghcr.io/saldio-systems/csp-scout-backend:0.5.0 --format '{{ json .SBOM }}'
+gh attestation verify cspscout-v0.5.1-x86_64-unknown-linux-musl.tar.gz -R Saldio-Systems/csp-scout
+gh attestation verify oci://ghcr.io/saldio-systems/csp-scout-backend:0.5.1 -R Saldio-Systems/csp-scout
+docker buildx imagetools inspect ghcr.io/saldio-systems/csp-scout-backend:0.5.1 --format '{{ json .SBOM }}'
 ```
 
 How releases are made: [releasing.md](releasing.md).
@@ -56,7 +56,7 @@ Docker Compose or Podman Compose on one VM. Envoy terminates TLS (TLS 1.2+, HTTP
 
 The release binary and the UI tarball run on any Linux server. You provide PostgreSQL, Valkey and a reverse proxy that does Envoy's job. The steps below are an example for Debian or Ubuntu with nginx; adapt the paths for other systems.
 
-**Database and Valkey.** Install PostgreSQL 18 (your distribution's package or the [PGDG repository](https://www.postgresql.org/download/linux/)) with its contrib modules, and Valkey (`valkey-server` on Debian 13). Create the user and database:
+**Database and Valkey.** Install PostgreSQL 18 or newer (your distribution's package or the [PGDG repository](https://www.postgresql.org/download/linux/)) with its contrib modules, and Valkey (`valkey-server` on Debian 13). Create the user and database:
 
 ```sh
 sudo -u postgres createuser --pwprompt cspscout
@@ -274,3 +274,34 @@ Valkey holds only login locks, rate limits and caches, so it needs no backup. Se
 ## Upgrade
 
 Take a backup first. Then pull or build the new images (or set the new tag in Kustomize) and restart. Migrations run automatically on startup and only move forward.
+
+### PostgreSQL 18 to 19 (CSP Scout 0.5.1)
+
+Compose and the in-cluster database now run `postgres:19-alpine`. PostgreSQL 19 does not start on a data directory written by 18; it stops with `database files are incompatible with server`. Move the data with a dump before you upgrade. An external PostgreSQL 18 server keeps working; nothing to do there.
+
+With Compose, run the first step with the old version still running. A new volume keeps the old one as a fallback:
+
+```sh
+docker compose exec -T db pg_dump -U cspscout -Fc cspscout > cspscout-pg18.dump
+docker compose down
+echo 'DB_VOLUME=cspscout-db-postgres19' >> .env     # new, empty volume
+# pull the new release (git pull, or the new compose.yaml)
+docker compose up -d db
+docker compose exec -T db pg_restore -U cspscout -d cspscout --no-owner < cspscout-pg18.dump
+docker compose up -d
+```
+
+Once CSP Scout runs on 19, you can delete the old volume (`docker volume rm cspscout-db-postgres`).
+
+In Kubernetes with the in-cluster database, the data volume is replaced:
+
+```sh
+kubectl -n cspscout exec postgres-0 -- pg_dump -U cspscout -Fc cspscout > cspscout-pg18.dump
+kubectl -n cspscout scale deploy/backend --replicas=0
+kubectl -n cspscout delete statefulset postgres
+kubectl -n cspscout delete pvc data-postgres-0     # only after you checked the dump
+kubectl apply -n cspscout -k deploy/k8s/overlays/kubernetes
+kubectl -n cspscout rollout status statefulset/postgres
+kubectl -n cspscout exec -i postgres-0 -- pg_restore -U cspscout -d cspscout --no-owner < cspscout-pg18.dump
+kubectl -n cspscout scale deploy/backend --replicas=1
+```
