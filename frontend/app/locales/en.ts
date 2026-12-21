@@ -12,6 +12,7 @@ export default {
     edit: 'Edit',
     failed: 'Failed',
     loading: 'loading',
+    madeBy: 'Made by',
     name: 'Name',
     no: 'no',
     noData: 'No data in this range',

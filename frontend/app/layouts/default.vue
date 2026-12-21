@@ -124,7 +124,10 @@ const groups = computed<CommandPaletteGroup[]>(() => [
       </template>
 
       <template #footer="{ collapsed }">
-        <UserMenu :collapsed="collapsed" />
+        <div class="flex w-full flex-col gap-1">
+          <UserMenu :collapsed="collapsed" />
+          <MadeBy v-if="!collapsed" placement="sidebar" class="px-2.5" />
+        </div>
       </template>
     </UDashboardSidebar>
 
