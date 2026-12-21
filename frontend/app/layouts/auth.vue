@@ -9,6 +9,7 @@
         </div>
       </div>
       <slot />
+      <MadeBy placement="login" class="mt-8 block text-center" />
     </div>
   </main>
 </template>

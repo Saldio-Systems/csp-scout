@@ -13,6 +13,7 @@ const de: typeof en = {
     edit: 'Bearbeiten',
     failed: 'Fehlgeschlagen',
     loading: 'lädt',
+    madeBy: 'Ein Produkt von',
     name: 'Name',
     no: 'nein',
     noData: 'Keine Daten im Zeitraum',
