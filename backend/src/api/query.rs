@@ -952,9 +952,10 @@ async fn top(s: &AppState, r: &TopReq, reporters: bool) -> ApiResult<Vec<TopRow>
         sql.push(" ILIKE ")
             .push_bind(like_pattern(&Value::String(text.into()), false)?);
     }
-    sql.push(" GROUP BY 1 HAVING ");
+    // In WHERE, not HAVING: a tag key is a fresh bind each time, so Postgres would not see it as grouped.
+    sql.push(" AND ");
     col.push_text(&mut sql);
-    sql.push(" IS NOT NULL ORDER BY 2 DESC, 1 LIMIT ")
+    sql.push(" IS NOT NULL GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT ")
         .push_bind(r.limit.clamp(1, 100));
     let rows = sql.build().fetch_all(&s.db).await?;
     Ok(rows
