@@ -1214,8 +1214,13 @@ mod tests {
         );
         let mut top = scope;
         top["field"] = json!("utm_campaign");
+        let mut term = top.clone();
         let top = api(addr, "POST", "/api/query/topn", &c, top).await.json();
         assert_eq!(top[0]["value"], "Winter Sale", "{top}");
+        term["field"] = json!("tag.utm_term");
+        let term = api(addr, "POST", "/api/query/topn", &c, term).await;
+        assert_eq!(term.status, 200, "{}", term.body);
+        assert_eq!(term.json()[0]["value"], "csp", "{}", term.body);
         let all = json!({ "project": project, "from": now - chrono::TimeDelta::hours(1), "to": now + chrono::TimeDelta::minutes(1) });
         let camp = api(addr, "POST", "/api/query/campaigns", &c, all)
             .await
