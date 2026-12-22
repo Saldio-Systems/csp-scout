@@ -275,6 +275,16 @@ Valkey holds only login locks, rate limits and caches, so it needs no backup. Se
 
 Take a backup first. Then pull or build the new images (or set the new tag in Kustomize) and restart. Migrations run automatically on startup and only move forward.
 
+### Escalating issues (migration `0014_issue_escalation.sql`)
+
+Nothing to do. The migration runs on start and only adds to the schema. There are no new environment variables, and existing alert rules, webhooks and API clients keep working.
+
+- Open issues that get much louder than in their previous week are marked from now on and get the priority *high*, unless someone set their priority. Archived issues stay archived, unless someone archives them with *Until it escalates*.
+- Issues can have the new status `escalating`. The issue API is internal, but a script that reads it should know the value.
+- Every project is checked every 15 minutes. An admin can change this under *Settings → Projects*.
+- Nobody gets new alerts unless they add a rule with the trigger *Escalating issue*.
+- To go back to an older version, restore the backup you took before the upgrade.
+
 ### Issue risk (migration `0012_issue_risk.sql`)
 
 Nothing to do. The migration runs on start and only adds to the schema: `risk_level` and `risk_reasons` on `issues`, `sensitive_paths` on `projects`, and the alert trigger `issue.high_risk`. There are no new environment variables, and existing alert rules, webhooks and API clients keep working.

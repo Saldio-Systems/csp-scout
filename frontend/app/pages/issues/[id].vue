@@ -70,6 +70,8 @@ const lifecycle = computed<DropdownMenuItem[][]>(() => [
     label: t('issue.archive'), icon: 'i-lucide-archive',
     children: [
       archive(t('issue.archiveForever')),
+      // Every feedback is its own issue and never escalates.
+      ...(isFeedback.value ? [] : [archive(t('issue.archiveEscalating'), { archive_until_escalating: true })]),
       archive(t('issue.archiveCount', { n: 10 }), { archive_count: 10 }),
       archive(t('issue.archiveCount', { n: 100 }), { archive_count: 100 }),
       archive(t('issue.archiveHours', { n: 24 }), { archive_until: inHours(24) }),
@@ -128,6 +130,7 @@ const lifecycleNote = computed(() => {
   if (x.status !== 'archived') return ''
   if (x.archived_until) return t('issue.archivedUntil', { at: dateTime(x.archived_until) })
   if (x.archived_until_count) return t('issue.archivedUntilCount', { n: num(x.archived_until_count) })
+  if (x.archived_until_escalating) return t('issue.archivedUntilEscalating')
   return t('issue.archivedForever')
 })
 
@@ -199,6 +202,10 @@ const lists = computed(() => d.value ? [
         <UAlert
           v-if="i!.status === 'regressed'" color="error" variant="subtle" icon="i-lucide-rotate-ccw" :title="t('status.regressed')"
           :description="t('issue.regressedAt', { at: dateTime(i!.regressed_at) })"
+        />
+        <UAlert
+          v-if="isEscalated(i!)" color="error" variant="subtle" icon="i-lucide-trending-up" :title="t('status.escalating')"
+          :description="t('issue.escalatedAt', { n: num(i!.escalated_count ?? 0), limit: num(i!.escalated_limit ?? 0), at: dateTime(i!.escalated_at ?? null) })"
         />
         <div class="grid grid-cols-2 gap-3 md:grid-cols-4">
           <KpiCard :label="t('issues.count')" icon="i-lucide-activity" :value="i!.report_count" />

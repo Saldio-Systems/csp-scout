@@ -4,6 +4,7 @@ mod auth;
 mod blob;
 mod db;
 mod enrich;
+mod escalation;
 mod ingest;
 mod jobs;
 mod policy;
@@ -129,6 +130,7 @@ async fn main() {
     jobs::spawn(db.clone(), blobs.clone(), ingest.clone());
     let alerts = Arc::new(alerts::Config::from_env());
     alerts::dispatch::spawn(db.clone(), alerts.clone());
+    escalation::spawn(db.clone());
     let live = stream::spawn_fanout(valkey_url);
 
     let listener = tokio::net::TcpListener::bind(&addr)
@@ -1800,6 +1802,188 @@ mod tests {
             ] } }] }
         });
         format!("{{}}\n{{\"type\":\"event\"}}\n{event}\n").into_bytes()
+    }
+
+    /// Escalation (ADR 0031): archived issues come back, open ones are marked, once per 24 h.
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL and Valkey"]
+    async fn issue_escalation_end_to_end() {
+        let (db, valkey) = deps().await;
+        let (project, _) = new_project(&db).await;
+        let addr = spawn(state(db.clone(), valkey).0).await;
+        let (name, pw) = new_user(&db, "admin", false).await;
+        let cookie = login(addr, &name, &pw).await.cookie();
+        let now = chrono::Utc::now();
+        // Nothing listens on the integration's port.
+        sqlx::query(
+            "WITH i AS (INSERT INTO integrations (name, kind, config, project_ids)
+                        VALUES ('escalation-' || $1, 'webhook', '{\"url\":\"http://127.0.0.1:9/\"}', ARRAY[$1]) RETURNING id),
+                  r AS (INSERT INTO alert_rules (project_id, name, trigger)
+                        VALUES ($1, 'escalation', 'issue.escalating') RETURNING id)
+             INSERT INTO alert_rule_targets (rule_id, integration_id) SELECT r.id, i.id FROM r, i",
+        )
+        .bind(project)
+        .execute(&db)
+        .await
+        .unwrap();
+        // An issue first seen `days` ago; reports or events `minutes` ago.
+        let issue = async |report_type: &str, days: i32| -> i64 {
+            sqlx::query_scalar(
+                "INSERT INTO issues (project_id, fingerprint, report_type, first_seen, last_seen)
+                 VALUES ($1, $2, $3, $4 - make_interval(days => $5), $4) RETURNING id",
+            )
+            .bind(project)
+            .bind(ingest::random_token(16).into_bytes())
+            .bind(report_type)
+            .bind(now)
+            .bind(days)
+            .fetch_one(&db)
+            .await
+            .unwrap()
+        };
+        let seen = async |issue: i64, n: i32, minutes: i32| {
+            sqlx::query(
+                "WITH t AS (SELECT $4 - make_interval(mins => $5) AS at, g FROM generate_series(1, $3) g),
+                      r AS (INSERT INTO reports (project_id, issue_id, received_at, format, disposition, directive, blocked_kind, raw)
+                            SELECT $1, $2, at, 'csp-report', 'enforce', 'img-src', 'host', '{}' FROM t
+                            WHERE (SELECT report_type FROM issues WHERE id = $2) = 'csp')
+                 INSERT INTO events (project_id, issue_id, event_id, received_at, occurred_at, level, data)
+                 SELECT $1, $2, g::text, at, at, 'error', '{}' FROM t
+                 WHERE (SELECT report_type FROM issues WHERE id = $2) <> 'csp'",
+            )
+            .bind(project)
+            .bind(issue)
+            .bind(n)
+            .bind(now)
+            .bind(minutes)
+            .execute(&db)
+            .await
+            .unwrap();
+        };
+        let patch =
+            async |path: String, body: Value| api(addr, "PATCH", &path, &cookie, body).await.status;
+        let get = async |id: i64| {
+            let path = format!("/api/issues/{id}");
+            api(addr, "GET", &path, &cookie, Value::Null).await.json()["issue"].clone()
+        };
+        let archive = json!({ "status": "archived", "archive_until_escalating": true });
+
+        let noisy = issue("csp", 30).await; // 20 in its busiest hour: at most 40
+        seen(noisy, 20, 24 * 60).await;
+        seen(noisy, 40, 5).await;
+        assert_eq!(
+            patch(format!("/api/issues/{noisy}"), archive.clone()).await,
+            204
+        );
+        let error = issue("error", 30).await; // no history: at most 10
+        seen(error, 11, 50).await;
+        assert_eq!(
+            patch(
+                format!("/api/issues/{error}"),
+                json!({ "status": "investigating" })
+            )
+            .await,
+            204
+        );
+        let manual = issue("csp", 2).await;
+        seen(manual, 11, 5).await;
+        assert_eq!(
+            patch(
+                format!("/api/issues/{manual}"),
+                json!({ "priority": "low" })
+            )
+            .await,
+            204
+        );
+        // None of these may escalate.
+        let quiet = [
+            (issue("csp", 0).await, None), // younger than a day
+            (
+                issue("csp", 30).await,
+                Some(json!({ "status": "archived" })),
+            ),
+            (
+                issue("csp", 30).await,
+                Some(json!({ "status": "resolved" })),
+            ),
+            (issue("feedback", 30).await, None),
+        ];
+        for (id, body) in &quiet {
+            seen(*id, 50, 5).await;
+            if let Some(b) = body {
+                assert_eq!(patch(format!("/api/issues/{id}"), b.clone()).await, 204);
+            }
+        }
+
+        escalation::check(&db, project, now).await.unwrap();
+        assert_eq!(
+            get(noisy).await["status"],
+            "archived",
+            "40 is still expected"
+        );
+        let e = get(error).await;
+        assert_eq!(
+            e["status"], "investigating",
+            "open issues keep their status"
+        );
+        assert_eq!(
+            (&e["escalated_count"], &e["escalated_limit"]),
+            (&json!(11), &json!(10))
+        );
+        assert_eq!(e["priority"], "high");
+        let m = get(manual).await;
+        assert_eq!(m["escalated_count"], 11);
+        assert_eq!(m["priority"], "low", "set by hand");
+        for (id, _) in &quiet {
+            assert_eq!(get(*id).await["escalated_at"], Value::Null, "issue {id}");
+        }
+
+        seen(noisy, 1, 5).await;
+        escalation::check(&db, project, now).await.unwrap();
+        let n = get(noisy).await;
+        assert_eq!(n["status"], "escalating");
+        assert_eq!(n["archived_until_escalating"], false);
+        assert_eq!(
+            (&n["escalated_count"], &n["escalated_limit"]),
+            (&json!(41), &json!(40))
+        );
+
+        // A status set by a person ends the mark; the issue stays quiet for 24 hours.
+        assert_eq!(patch(format!("/api/issues/{noisy}"), archive).await, 204);
+        escalation::check(&db, project, now).await.unwrap();
+        let n = get(noisy).await;
+        assert_eq!(
+            (&n["status"], &n["escalated_count"]),
+            (&json!("archived"), &Value::Null)
+        );
+        assert_eq!(
+            patch(
+                format!("/api/issues/{noisy}"),
+                json!({ "status": "escalating" })
+            )
+            .await,
+            400
+        );
+        // Other tests run the global dispatcher, which moves events to deliveries: count both.
+        let alerts = "SELECT (SELECT count(*) FROM alert_events WHERE project_id = $1 AND kind = 'issue.escalating')
+            + (SELECT coalesce(sum((d.message->>'total')::bigint), 0)::bigint FROM alert_deliveries d
+               JOIN alert_rules r ON r.id = d.rule_id WHERE r.project_id = $1)";
+        assert_eq!(scalar(&db, alerts, project).await, 3, "one per escalation");
+
+        // The interval is a project setting with fixed choices.
+        let path = format!("/api/projects/{project}");
+        let p = api(addr, "GET", &path, &cookie, Value::Null).await.json();
+        assert_eq!(p["escalation_interval_minutes"], 15);
+        assert_eq!(
+            patch(path.clone(), json!({ "escalation_interval_minutes": 2 })).await,
+            400
+        );
+        assert_eq!(
+            patch(path.clone(), json!({ "escalation_interval_minutes": 5 })).await,
+            204
+        );
+        let p = api(addr, "GET", &path, &cookie, Value::Null).await.json();
+        assert_eq!(p["escalation_interval_minutes"], 5);
     }
 
     /// Risk (ADR 0029): scored at ingest, only rises, alerts once, sorts, filters and merges.

@@ -70,6 +70,14 @@ _Avoid_: phishing domain, typosquat
 A page where visitors enter credentials, payment or account data, named by path words an admin sets per project.
 _Avoid_: critical page, protected page
 
+**Escalation**:
+The moment an issue receives more events in one hour than its expected maximum. An issue archived until it escalates comes back as escalating; an open issue keeps its status.
+_Avoid_: regression (a resolved issue that occurs again), anomaly (unusual volume of a filter, not of one issue), spike
+
+**Expected maximum**:
+The highest number of events per hour that still counts as normal for one issue, derived from its previous week.
+_Avoid_: forecast, threshold (a fixed limit in an alert rule), baseline
+
 ## Projects and access
 
 **Archived project**:

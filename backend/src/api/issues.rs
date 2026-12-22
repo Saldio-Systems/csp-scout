@@ -1,6 +1,6 @@
 //! Issues of every report type (ADR 0013) with one lifecycle: new, investigating, resolved
-//! (optionally "in the next release"), archived (forever, until a time or N more events),
-//! regressed; plus priority, assignee and manual merge.
+//! (optionally "in the next release"), archived (forever, until a time, N more events or
+//! an escalation), regressed, escalating (ADR 0031); plus priority, assignee and manual merge.
 
 use super::{ApiError, ApiResult, audit};
 use crate::AppState;
@@ -19,7 +19,14 @@ use serde_json::{Value, json};
 use sqlx::{Postgres, QueryBuilder, Row};
 use std::collections::{BTreeMap, HashMap};
 
-const STATUSES: &[&str] = &["new", "investigating", "resolved", "archived", "regressed"];
+const STATUSES: &[&str] = &[
+    "new",
+    "investigating",
+    "resolved",
+    "archived",
+    "regressed",
+    "escalating",
+];
 const REPORT_TYPES: &[&str] = &[
     "csp",
     "integrity",
@@ -103,6 +110,11 @@ pub struct IssueRow {
     archived_at: Option<DateTime<Utc>>,
     archived_until: Option<DateTime<Utc>>,
     archived_until_count: Option<i64>,
+    archived_until_escalating: bool,
+    /// Last escalation; events in that hour and the expected maximum until someone sets a status.
+    escalated_at: Option<DateTime<Utc>>,
+    escalated_count: Option<i64>,
+    escalated_limit: Option<i64>,
     first_release: String,
     last_release: String,
     /// None: not scored (ADR 0029).
@@ -115,8 +127,8 @@ pub struct IssueRow {
 const COLUMNS: &str = "id, project_id, report_type, title, culprit, level, platform, priority,
     assignee_id, directive, blocked_kind, blocked_host, document_host, source_file, status,
     first_seen, last_seen, report_count, resolved_at, resolved_next_release, resolved_in_release,
-    regressed_at, archived_at, archived_until, archived_until_count, first_release, last_release,
-    risk_level, risk_reasons";
+    regressed_at, archived_at, archived_until, archived_until_count, archived_until_escalating,
+    escalated_at, escalated_count, escalated_limit, first_release, last_release, risk_level, risk_reasons";
 
 /// Distinct visitors (CSP, HyperLogLog in Valkey) or distinct users (Sentry events, `user.id` HMAC).
 async fn reporter_counts(s: &AppState, rows: &[(i64, bool)]) -> ApiResult<HashMap<i64, i64>> {
@@ -583,8 +595,11 @@ pub struct Update {
     next_release: bool,
     /// With `archived`: back as regressed at this time ...
     archive_until: Option<DateTime<Utc>>,
-    /// ... or after this many more events. Neither: archived for good.
+    /// ... or after this many more events ...
     archive_count: Option<i64>,
+    /// ... or as escalating (ADR 0031). None of them: archived for good.
+    #[serde(default)]
+    archive_until_escalating: bool,
     priority: Option<String>,
     #[serde(default, deserialize_with = "some")]
     assignee_id: Option<Option<i64>>,
@@ -610,7 +625,7 @@ async fn apply(s: &AppState, auth: &Auth, ids: &[i64], u: &Update) -> ApiResult<
     let target = format!("{ids:?}");
     let mut n = 0;
     if let Some(status) = u.status.as_deref() {
-        if !STATUSES.contains(&status) || status == "regressed" {
+        if !STATUSES.contains(&status) || matches!(status, "regressed" | "escalating") {
             return Err(ApiError::bad_request(
                 "status must be new, investigating, resolved or archived",
             ));
@@ -631,6 +646,7 @@ async fn apply(s: &AppState, auth: &Auth, ids: &[i64], u: &Update) -> ApiResult<
         let next = resolved && u.next_release;
         let until = u.archive_until.filter(|_| archived);
         let count = u.archive_count.filter(|_| archived);
+        let escalating = archived && u.archive_until_escalating;
         let mut q = QueryBuilder::<Postgres>::new("UPDATE issues SET status = ");
         q.push_bind(status.to_owned());
         q.push(", resolved_at = CASE WHEN ")
@@ -644,7 +660,9 @@ async fn apply(s: &AppState, auth: &Auth, ids: &[i64], u: &Update) -> ApiResult<
             .push(" THEN now() ELSE NULL END, archived_until = ")
             .push_bind(until)
             .push(", archived_until_count = report_count + ")
-            .push_bind(count);
+            .push_bind(count)
+            .push(", escalated_count = NULL, escalated_limit = NULL, archived_until_escalating = ")
+            .push_bind(escalating);
         push_ids(&mut q, ids);
         n = q.build().execute(&s.db).await?.rows_affected();
         audit(
@@ -653,7 +671,7 @@ async fn apply(s: &AppState, auth: &Auth, ids: &[i64], u: &Update) -> ApiResult<
             "issue.status",
             &target,
             json!({ "status": status, "next_release": next, "archive_until": until,
-                    "archive_count": count, "count": n }),
+                    "archive_count": count, "archive_until_escalating": escalating, "count": n }),
         )
         .await;
     }

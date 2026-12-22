@@ -45,6 +45,8 @@ const privacyLevels = computed(() => [
   { label: t('projects.privacyStrict'), value: 'strict' },
   { label: t('projects.privacyIdentified'), value: 'identified' },
 ])
+const saveInterval = (p: Project, escalation_interval_minutes: number) => run(() => api(`/api/projects/${p.id}`, { method: 'PATCH', body: { escalation_interval_minutes } }), t('projects.escalationSaved'))
+const intervals = [1, 3, 5, 10, 15, 30, 60].map((value) => ({ value, label: t('projects.escalationMinutes', { n: value }) }))
 const archive = (p: Project, archived: boolean) => run(() => api(`/api/projects/${p.id}`, { method: 'PATCH', body: { archived } }), archived ? t('projects.archived') : t('projects.reactivated'))
 const addKey = (p: Project) => run(() => api(`/api/projects/${p.id}/keys`, { body: { label: `Key ${new Date().toLocaleDateString(intl)}` } }), t('projects.keyCreated'))
 async function revoke() {
@@ -98,6 +100,13 @@ const slugFromName = () => { if (!form.slug) form.slug = form.name.toLowerCase()
         <UInputTags
           :model-value="p.sensitive_paths" :disabled="!can('admin')" placeholder="checkout" class="w-full"
           @update:model-value="(v: string[]) => savePaths(p, v)"
+        />
+      </UFormField>
+
+      <UFormField :label="t('projects.escalationInterval')" :help="t('projects.escalationHelp')">
+        <USelect
+          :model-value="p.escalation_interval_minutes" :items="intervals" :disabled="!can('admin')" class="w-60"
+          @update:model-value="(v: number) => saveInterval(p, v)"
         />
       </UFormField>
 

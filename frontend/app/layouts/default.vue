@@ -62,7 +62,7 @@ const favorites = computed(() => views.value.filter((v) => v.favorite))
 const recentIssues = ref<Issue[]>([])
 watch(() => state.value.project, async (p) => {
   if (!p) return
-  const r = await api<{ items: Issue[] }>('/api/issues', { body: { project: p, status: ['new', 'investigating', 'regressed'], limit: 30 } }).catch(() => null)
+  const r = await api<{ items: Issue[] }>('/api/issues', { body: { project: p, status: ['new', 'investigating', 'regressed', 'escalating'], limit: 30 } }).catch(() => null)
   recentIssues.value = r?.items ?? []
 }, { immediate: true })
 

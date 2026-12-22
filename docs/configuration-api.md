@@ -80,6 +80,7 @@ Rely on `error`, not on `message`. A body that is not valid JSON, or has a field
 | `allowed_hosts` | optional, `[]` | yes | `host` or `*.host`; trimmed, lowercased, empty entries dropped, order kept; at most 100 |
 | `sensitive_paths` | optional | yes | words `a-z`, `0-9`, up to 40 characters; trimmed, lowercased, empty entries dropped, order kept; at most 50. Not sent on create: a default list. `[]`: none |
 | `privacy_level` | optional, `strict` | yes | `strict` or `identified` |
+| `escalation_interval_minutes` | optional, `15` | yes | `1`, `3`, `5`, `10`, `15`, `30` or `60`: how often the project's issues are checked for an escalation |
 | `archived` | no | yes | `true` archives, `false` restores. Read it back as `archived_at` (time or `null`) |
 
 Read-only: `id`, `created_at`, `archived_at`.
@@ -141,7 +142,7 @@ Text values are trimmed, defaults are filled in and unknown keys are dropped, so
 |---|---|
 | `project_id` | required on create; cannot change; at most 100 rules per project |
 | `name` | required on create; trimmed; 1 to 120 |
-| `trigger` | required on create; `issue.new`, `issue.regressed`, `issue.high_risk`, `host.new`, `threshold` or `anomaly` |
+| `trigger` | required on create; `issue.new`, `issue.regressed`, `issue.high_risk`, `issue.escalating`, `host.new`, `threshold` or `anomaly` |
 | `targets` | required on create; 1 to 10 integration ids that are allowed for the project; sorted, duplicates removed |
 | `filter` | default `{"and": []}` (everything); conditions like `{"field": "blocked_host", "op": "eq", "value": "evil.example"}`, combined with `and`, `or` and `not` |
 | `threshold`, `window_minutes` | required with `threshold`: 1 to 1000000000 reports in 5 to 1440 minutes. Stored as `null` with other triggers |
