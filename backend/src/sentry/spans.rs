@@ -311,36 +311,39 @@ fn finish(project_id: i64, p: Parts, ctx: &Ctx) -> Option<Span> {
 /// URLs in a name lose credentials and fragment, and their query unless kept. Any other word loses
 /// its query too; `#` is cut only from paths, so CSS selectors (`button#slow`) keep it.
 fn clean_urls(name: &str, strip_query: bool) -> String {
-    name.split(' ')
+    name.split_whitespace()
         .map(|tok| {
-            let absolute = tok.find("://").is_some_and(|s| {
-                s > 0
-                    && tok[..s]
-                        .bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || b"+-.".contains(&c))
-            });
-            if absolute {
-                // Unparseable: no userinfo, and nothing from the first `?` or `#` on.
-                return clean_url(tok, strip_query).map_or_else(
-                    || {
-                        let s = tok.find("://").unwrap_or_default() + 3;
-                        let rest = &tok[s..tok.find(['?', '#']).unwrap_or(tok.len())];
-                        let auth = rest.find('/').unwrap_or(rest.len());
-                        let host = rest[..auth].rfind('@').map_or(0, |a| a + 1);
-                        truncate(&format!("{}{}", &tok[..s], &rest[host..]), MAX_URL)
-                    },
-                    |u| u.full,
-                );
-            }
-            let cut = match tok.find('#') {
-                Some(h) if tok.starts_with('/') => h,
-                _ => tok.len(),
+            let Some(sep) = tok.find("://") else {
+                let cut = match tok.find('#') {
+                    Some(h) if tok.starts_with('/') => h,
+                    _ => tok.len(),
+                };
+                let tok = &tok[..cut];
+                return match tok.find('?') {
+                    Some(q) if strip_query => tok[..q].to_owned(),
+                    _ => tok.to_owned(),
+                };
             };
-            let tok = &tok[..cut];
-            match tok.find('?') {
-                Some(q) if strip_query => tok[..q].to_owned(),
-                _ => tok.to_owned(),
-            }
+            // The URL starts at its scheme, wherever that is in the word (`jdbc:postgresql://`,
+            // `url=https://`, `(https://`).
+            let start = tok[..sep]
+                .rfind(|c: char| !(c.is_ascii_alphanumeric() || "+-.".contains(c)))
+                .map_or(0, |i| i + 1);
+            let (prefix, url) = tok.split_at(start);
+            let clean = clean_url(url, strip_query).map_or_else(
+                || {
+                    // Unparseable: nothing up to the last `@` (a password may hold `/`, `?` or
+                    // `#`), nothing from the first `?` or `#` on.
+                    let (scheme, rest) = url.split_at(sep - start + 3);
+                    let rest = &rest[rest.rfind('@').map_or(0, |a| a + 1)..];
+                    format!(
+                        "{scheme}{}",
+                        &rest[..rest.find(['?', '#']).unwrap_or(rest.len())]
+                    )
+                },
+                |u| u.full,
+            );
+            truncate(&format!("{prefix}{clean}"), MAX_URL)
         })
         .collect::<Vec<_>>()
         .join(" ")
@@ -886,10 +889,41 @@ mod tests {
             ),
             "GET ftp://files.example.com/a"
         );
-        assert_eq!(
-            name("http.client", "GET https://bob:pw@[bad/a?k=s3cret#x"),
-            "GET https://[bad/a"
-        );
+        for (raw, want) in [
+            ("GET https://bob:pw@[bad/a?k=s3cret#x", "GET https://[bad/a"),
+            // A password with `/`, `?` or `#` makes the URL unparseable.
+            (
+                "GET https://bob:s3/cret@h.example/a",
+                "GET https://h.example/a",
+            ),
+            (
+                "GET https://bob:s3?cret@h.example/a",
+                "GET https://h.example/a",
+            ),
+            (
+                "GET https://bob:s3#cret@h.example/a",
+                "GET https://h.example/a",
+            ),
+            // A URL inside a word, or after a tab or newline.
+            (
+                "connect jdbc:postgresql://bob:s3cret@db.example/app",
+                "connect jdbc:postgresql://db.example/app",
+            ),
+            (
+                "fetch url=https://bob:s3cret@h.example/a#t",
+                "fetch url=https://h.example/a",
+            ),
+            (
+                "fetch (https://bob:s3cret@h.example/)",
+                "fetch (https://h.example/)",
+            ),
+            (
+                "GET\thttps://bob:s3cret@h.example/a\nnext",
+                "GET https://h.example/a next",
+            ),
+        ] {
+            assert_eq!(name("http.client", raw), want, "{raw}");
+        }
         assert_eq!(
             name("ui.interaction.click", "body > button#slow"),
             "body > button#slow"
