@@ -7,6 +7,7 @@ mod enrich;
 mod escalation;
 mod ingest;
 mod jobs;
+mod ownership;
 mod policy;
 mod risk;
 mod sentry;
@@ -1986,6 +1987,164 @@ mod tests {
         assert_eq!(p["escalation_interval_minutes"], 5);
     }
 
+    /// Runs the dispatcher until the project has no queued events. Another test's dispatcher may
+    /// hold the lock or do the work.
+    async fn dispatch_all(db: &PgPool, cfg: &alerts::Config, project: i64) {
+        let queued = "SELECT count(*) FROM alert_events WHERE project_id = $1";
+        for _ in 0..100 {
+            alerts::dispatch::run_once(db, cfg, chrono::Utc::now())
+                .await
+                .unwrap();
+            if scalar(db, queued, project).await == 0 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("events of project {project} still queued");
+    }
+
+    /// Ownership (ADR 0032): the dispatcher assigns new, regressed and escalating issues that have
+    /// no assignee, from their latest event or reports.
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL and Valkey"]
+    async fn ownership_rules_end_to_end() {
+        let (db, valkey) = deps().await;
+        let (project, _) = new_project(&db).await;
+        let st = state(db.clone(), valkey).0;
+        let cfg = st.alerts.clone();
+        let addr = spawn(st).await;
+        let (anna, pw) = new_user(&db, "analyst", false).await;
+        let cookie = login(addr, &anna, &pw).await.cookie();
+        let (viewer, vpw) = new_user(&db, "viewer", false).await;
+        let viewer_c = login(addr, &viewer, &vpw).await.cookie();
+        let user = async |name: &str| -> i64 {
+            sqlx::query_scalar("SELECT id FROM users WHERE username = $1")
+                .bind(name)
+                .fetch_one(&db)
+                .await
+                .unwrap()
+        };
+        let (anna_id, viewer_id) = (user(&anna).await, user(&viewer).await);
+        let path = format!("/api/projects/{project}/ownership");
+        let put = async |cookie: &str, body: Value| api(addr, "PUT", &path, cookie, body).await;
+
+        // --- saving: roles, unknown users, names of the CODEOWNERS file
+        let empty = json!({ "rules": "", "codeowners": "", "owners": {} });
+        assert_eq!(put(&viewer_c, empty.clone()).await.status, 403);
+        let bad = json!({ "rules": "path:* nobody-here", "codeowners": "", "owners": {} });
+        assert_eq!(put(&cookie, bad).await.status, 400);
+        let bad = json!({ "rules": "", "codeowners": "* @a", "owners": { "@a": 0 } });
+        assert_eq!(put(&cookie, bad).await.status, 400);
+        let missing = "/api/projects/0/ownership";
+        assert_eq!(api(addr, "PUT", missing, &cookie, empty).await.status, 404);
+        let good = json!({
+            "rules": format!("url:*/checkout* {anna}\ntags.team:shop {anna}"),
+            "codeowners": "/src/ @org/web @org/other\n!x\n",
+            "owners": { "@org/web": viewer_id, "@not-in-file": anna_id },
+        });
+        assert_eq!(put(&cookie, good).await.status, 204);
+        let got = api(addr, "GET", &path, &viewer_c, Value::Null).await.json();
+        assert_eq!(got["names"], json!(["@org/other", "@org/web"]));
+        assert_eq!(got["owners"], json!({ "@org/web": viewer_id }));
+        assert_eq!(got["ignored_lines"], json!([2]));
+
+        // --- assigning
+        let issue = async |kind: &str, page: &str, data: Value, assignee: Option<i64>| -> i64 {
+            let ty = if data.is_null() { "csp" } else { "error" };
+            let id: i64 = sqlx::query_scalar(
+                "INSERT INTO issues (project_id, fingerprint, report_type, first_seen, last_seen, assignee_id)
+                 VALUES ($1, $2, $3, now(), now(), $4) RETURNING id",
+            )
+            .bind(project)
+            .bind(ingest::random_token(16).into_bytes())
+            .bind(ty)
+            .bind(assignee)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+            if data.is_null() {
+                sqlx::query(
+                    "INSERT INTO reports (project_id, issue_id, format, disposition, directive, blocked_kind, document_host, document_path, raw)
+                     VALUES ($1, $2, 'csp-report', 'enforce', 'img-src', 'host', 'shop.example.com', $3, '{}')",
+                )
+                .bind(project)
+                .bind(id)
+                .bind(page)
+                .execute(&db)
+                .await
+                .unwrap();
+            } else {
+                sqlx::query(
+                    "INSERT INTO events (project_id, issue_id, event_id, received_at, occurred_at, level, data)
+                     VALUES ($1, $2, 'e', now(), now(), 'error', $3)",
+                )
+                .bind(project)
+                .bind(id)
+                .bind(data)
+                .execute(&db)
+                .await
+                .unwrap();
+            }
+            sqlx::query(
+                "INSERT INTO alert_events (project_id, kind, issue_id) VALUES ($1, $2, $3)",
+            )
+            .bind(project)
+            .bind(kind)
+            .bind(id)
+            .execute(&db)
+            .await
+            .unwrap();
+            id
+        };
+        let stack = |file: &str, in_app: bool, team: &str| {
+            json!({ "tags": { "team": team }, "exception": { "values": [{ "stacktrace": {
+                "frames": [{ "filename": file, "in_app": in_app }] } }] } })
+        };
+        let checkout = issue("issue.new", "/checkout/pay", Value::Null, None).await;
+        // The same violation on another page a moment later is the same issue.
+        sqlx::query(
+            "INSERT INTO reports (project_id, issue_id, received_at, format, disposition, directive, blocked_kind, document_host, document_path, raw)
+             VALUES ($1, $2, now() + interval '1 second', 'csp-report', 'enforce', 'img-src', 'host', 'shop.example.com', '/contact', '{}')",
+        )
+        .bind(project)
+        .bind(checkout)
+        .execute(&db)
+        .await
+        .unwrap();
+        let other = issue("issue.new", "/about", Value::Null, None).await;
+        let web = issue("issue.regressed", "", stack("src/a.ts", true, "x"), None).await;
+        let vendor = issue("issue.new", "", stack("src/a.ts", false, "x"), None).await;
+        let team = issue(
+            "issue.escalating",
+            "",
+            stack("src/a.ts", true, "shop"),
+            None,
+        )
+        .await;
+        let taken = issue("issue.new", "/checkout", Value::Null, Some(viewer_id)).await;
+        // An event that is no reason to assign.
+        let risk = issue("issue.high_risk", "/checkout", Value::Null, None).await;
+
+        dispatch_all(&db, &cfg, project).await;
+        for (id, want, why) in [
+            (checkout, Some(anna_id), "page URL"),
+            (other, None, "no rule"),
+            (web, Some(viewer_id), "CODEOWNERS"),
+            (vendor, None, "not the application's own frame"),
+            (team, Some(anna_id), "own rules win over CODEOWNERS"),
+            (taken, Some(viewer_id), "never changes an assignee"),
+            (risk, None, "high risk alone"),
+        ] {
+            let got: Option<i64> =
+                sqlx::query_scalar("SELECT assignee_id FROM issues WHERE id = $1")
+                    .bind(id)
+                    .fetch_one(&db)
+                    .await
+                    .unwrap();
+            assert_eq!(got, want, "{why}");
+        }
+    }
+
     /// Risk (ADR 0029): scored at ingest, only rises, alerts once, sorts, filters and merges.
     #[tokio::test]
     #[ignore = "needs PostgreSQL and Valkey"]
@@ -1999,6 +2158,7 @@ mod tests {
             valkey,
             st.ingest.clone(),
         ));
+        let cfg = st.alerts.clone();
         let addr = spawn(st).await;
         let (name, pw) = new_user(&db, "admin", false).await;
         let cookie = login(addr, &name, &pw).await.cookie();
@@ -2167,6 +2327,8 @@ mod tests {
             fake.2
         );
         assert_eq!(scalar(&db, alerts, project).await, 3);
+        // The merge deletes issues, and queued alerts of deleted issues are dropped.
+        dispatch_all(&db, &cfg, project).await;
         let into = risk("js.stripe.com").await.0;
         let path = format!("/api/issues/{into}/merge");
         let r = api(

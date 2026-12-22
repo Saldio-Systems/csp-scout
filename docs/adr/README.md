@@ -45,3 +45,4 @@ An ADR records one architecture decision: the context that forced it, what we de
 | [0029](0029-explainable-issue-risk-at-ingest.md) | Rule-based, explainable issue risk, scored at ingest | Accepted |
 | [0030](0030-service-accounts-and-configuration-api.md) | Service accounts with scoped tokens, and a supported configuration API | Accepted |
 | [0031](0031-issue-escalation-from-the-previous-week.md) | Issues escalate against a simple limit from their previous week | Accepted |
+| [0032](0032-ownership-rules-applied-by-the-dispatcher.md) | Ownership rules assign issues to one user, applied by the alert dispatcher | Accepted |

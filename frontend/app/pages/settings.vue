@@ -5,6 +5,7 @@ const link = useScopedLink()
 const links = computed(() => [
   { label: t('settings.projects'), icon: 'i-lucide-folder-key', to: link('/settings/projects') },
   { label: t('settings.alerts'), icon: 'i-lucide-bell-ring', to: link('/settings/alerts') },
+  { label: t('settings.ownership'), icon: 'i-lucide-user-check', to: link('/settings/ownership') },
   ...(can('analyst') ? [{ label: t('settings.tokens'), icon: 'i-lucide-key-round', to: link('/settings/tokens') }] : []),
   ...(can('admin') ? [
     { label: t('settings.integrations'), icon: 'i-lucide-plug', to: link('/settings/integrations') },

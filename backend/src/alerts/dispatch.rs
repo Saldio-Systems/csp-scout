@@ -211,6 +211,20 @@ async fn events(db: &PgPool, cfg: &Config) -> Result<(), sqlx::Error> {
     if rows.is_empty() {
         return Ok(());
     }
+    // Ownership rules (ADR 0032) act on the same events. Their failure must not hold back alerts.
+    let assignable: Vec<(i64, i64)> = rows
+        .iter()
+        .filter(|r| {
+            matches!(
+                r.2.as_str(),
+                "issue.new" | "issue.regressed" | "issue.escalating"
+            )
+        })
+        .filter_map(|r| Some((r.1, r.3?)))
+        .collect();
+    if let Err(e) = crate::ownership::assign(db, &assignable).await {
+        tracing::warn!(error = %e, "ownership rules failed, issues stay unassigned");
+    }
     let mut groups: BTreeMap<(i64, String), (BTreeSet<i64>, BTreeSet<String>)> = BTreeMap::new();
     for (_, project, kind, issue, value) in &rows {
         let g = groups.entry((*project, kind.clone())).or_default();

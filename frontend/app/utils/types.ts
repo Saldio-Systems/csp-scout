@@ -89,6 +89,13 @@ export interface Issue {
 }
 /** Live stream payload for `issue.new` / `issue.regressed`. */
 export interface LiveIssue { id: number; project_id: number; report_type: ReportType; title: string; culprit: string; level: Level }
+/** Ownership rules of a project (ADR 0032). */
+export interface Ownership {
+  rules: string; codeowners: string
+  /** Name in the CODEOWNERS file -> user id. */
+  owners: Record<string, number>
+  names: string[]; ignored_lines: number[]
+}
 export interface Assignee { id: number; username: string }
 
 export interface SavedView {

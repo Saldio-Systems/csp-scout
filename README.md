@@ -177,7 +177,7 @@ It must be changed on first login. An admin creates further users under *Setting
 | Role | May |
 |---|---|
 | Viewer | read the dashboard, explorer and issues, export |
-| Analyst | additionally: set issue status, comment, save and share views, manage alert rules |
+| Analyst | additionally: set issue status, comment, save and share views, manage alert rules and ownership rules |
 | Admin | additionally: users, projects, ingest keys, integrations, settings, audit log |
 
 Security: passwords are hashed with Argon2id (64 MiB, 3 iterations) and need at least 12 characters and a zxcvbn score of 3 or more. The session cookie is `HttpOnly`, `SameSite=Strict` and `Secure` (with the `__Host-Http-` prefix) and ends with the browser session. On the server it expires after 8 hours idle and after 7 days at most. Write requests must come from the same origin. After 5 failed attempts per user (20 per IP) the login is locked with exponential backoff, for at most 15 minutes.
@@ -195,6 +195,23 @@ Set `COOKIE_SECURE=false` only when the UI is reached over plain HTTP on a host 
 - **Policies:** every distinct CSP your reports carried, checked for weaknesses (`'unsafe-inline'` without nonce or hash, broad or bypassable script sources, missing `object-src`, `base-uri`, `frame-ancestors` and more), with a history, a diff between two policies and the pages that still run report-only. New policies show as markers on the dashboard timeline.
 - **Live:** new reports appear within 1–3 s. New issues and regressions show up as notifications.
 - **Search:** `Ctrl+K` / `⌘K` opens the command palette (pages, views, open issues).
+
+## Ownership rules
+
+Analysts and admins set rules per project under *Settings → Ownership* that assign issues to a user. They apply when an issue is new, comes back or escalates, and only while nobody is assigned.
+
+```text
+# the last matching rule wins
+path:src/checkout/* anna
+module:shop.cart.* anna
+url:*/account/* ben
+tags.team:payments ben
+tags.browser:"Mobile Safari" ben
+```
+
+`path:` looks at the application's own stack frames and at the source file of a violation, from any folder on, so `src/checkout/*` also matches `https://shop.example.com/src/checkout/pay.js`. `url:`, `module:` and `tags.NAME:` match the whole value. `*` stands for any text, `?` for one character, and upper and lower case are the same. Rules look at the latest event of an issue, or at its latest 20 reports.
+
+A pasted **CODEOWNERS** file works too, below your own rules. Choose once which user stands behind each name in it. CSP Scout does not know where your repository starts in a file name, so `/docs/` matches a `docs` folder at any depth. See [ADR 0032](docs/adr/0032-ownership-rules-applied-by-the-dispatcher.md).
 
 ## Alerts
 
