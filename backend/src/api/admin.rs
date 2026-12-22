@@ -1,5 +1,7 @@
 //! Projects, ingest keys, settings and the audit log.
 
+use super::service_accounts::{CONFIG_WRITE, Caller, PROJECTS_CREATE};
+use super::views::check_name;
 use super::{ApiError, ApiResult, audit};
 use crate::AppState;
 use crate::auth::{Auth, Role};
@@ -35,20 +37,54 @@ pub struct KeyRow {
 }
 
 /// Every role sees the projects (project switcher); only admins see the ingest keys.
-pub async fn list_projects(State(s): State<AppState>, auth: Auth) -> ApiResult<Json<Value>> {
-    let projects: Vec<ProjectRow> = sqlx::query_as(
-        "SELECT id, slug, name, allowed_hosts, sensitive_paths, privacy_level, created_at, archived_at FROM projects ORDER BY archived_at NULLS FIRST, name",
-    )
-    .fetch_all(&s.db)
-    .await?;
-    let keys: Vec<KeyRow> = if auth.role == Role::Admin {
-        sqlx::query_as("SELECT id, project_id, key, label, created_at, revoked_at FROM ingest_keys ORDER BY created_at")
-            .fetch_all(&s.db)
-            .await?
-    } else {
-        vec![]
-    };
+pub async fn list_projects(State(s): State<AppState>, caller: Caller) -> ApiResult<Json<Value>> {
+    caller.require(Role::Viewer, CONFIG_WRITE)?;
+    let projects = projects(&s.db, None).await?;
+    let keys = keys(&s.db, &caller, None).await?;
     Ok(Json(json!({ "projects": projects, "keys": keys })))
+}
+
+/// One project (archived ones too) with its ingest keys; roles as for the list.
+pub async fn get_project(
+    State(s): State<AppState>,
+    caller: Caller,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<Value>> {
+    caller.require(Role::Viewer, CONFIG_WRITE)?;
+    let project = projects(&s.db, Some(id))
+        .await?
+        .pop()
+        .ok_or_else(ApiError::not_found)?;
+    let mut out = json!(project);
+    out["keys"] = json!(keys(&s.db, &caller, Some(id)).await?);
+    Ok(Json(out))
+}
+
+async fn projects(db: &PgPool, id: Option<i64>) -> Result<Vec<ProjectRow>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT id, slug, name, allowed_hosts, sensitive_paths, privacy_level, created_at, archived_at FROM projects
+         WHERE $1::bigint IS NULL OR id = $1 ORDER BY archived_at NULLS FIRST, name",
+    )
+    .bind(id)
+    .fetch_all(db)
+    .await
+}
+
+async fn keys(
+    db: &PgPool,
+    caller: &Caller,
+    project: Option<i64>,
+) -> Result<Vec<KeyRow>, sqlx::Error> {
+    if !caller.sees_config() {
+        return Ok(vec![]);
+    }
+    sqlx::query_as(
+        "SELECT id, project_id, key, label, created_at, revoked_at FROM ingest_keys
+         WHERE $1::bigint IS NULL OR project_id = $1 ORDER BY created_at",
+    )
+    .bind(project)
+    .fetch_all(db)
+    .await
 }
 
 fn check_hosts(hosts: &[String]) -> ApiResult<Vec<String>> {
@@ -78,25 +114,42 @@ pub struct NewProject {
     name: String,
     #[serde(default)]
     allowed_hosts: Vec<String>,
+    /// Absent: the default words of the database.
+    sensitive_paths: Option<Vec<String>>,
+    privacy_level: Option<String>,
 }
 
-async fn new_key(db: &PgPool, project: i64, label: Option<&str>) -> Result<String, sqlx::Error> {
+/// id and key
+async fn new_key(
+    db: impl sqlx::PgExecutor<'_>,
+    project: i64,
+    label: Option<&str>,
+) -> Result<(i64, String), sqlx::Error> {
     let key = ingest::random_token(32);
-    sqlx::query("INSERT INTO ingest_keys (project_id, key, label) VALUES ($1, $2, $3)")
-        .bind(project)
-        .bind(&key)
-        .bind(label)
-        .execute(db)
-        .await?;
-    Ok(key)
+    let id = sqlx::query_scalar(
+        "INSERT INTO ingest_keys (project_id, key, label) VALUES ($1, $2, $3) RETURNING id",
+    )
+    .bind(project)
+    .bind(&key)
+    .bind(label)
+    .fetch_one(db)
+    .await?;
+    Ok((id, key))
+}
+
+fn check_privacy(level: Option<&str>) -> ApiResult<()> {
+    match level {
+        None | Some("strict" | "identified") => Ok(()),
+        Some(_) => Err(ApiError::bad_request("privacy_level: strict or identified")),
+    }
 }
 
 pub async fn create_project(
     State(s): State<AppState>,
-    auth: Auth,
+    caller: Caller,
     Json(b): Json<NewProject>,
 ) -> ApiResult<Json<Value>> {
-    auth.require(Role::Admin)?;
+    caller.require(Role::Admin, PROJECTS_CREATE)?;
     let slug = b.slug.trim().to_ascii_lowercase();
     let slug_ok = (1..=63).contains(&slug.len())
         && slug
@@ -112,24 +165,42 @@ pub async fn create_project(
         ));
     }
     let hosts = check_hosts(&b.allowed_hosts)?;
+    let paths = b.sensitive_paths.as_deref().map(check_paths).transpose()?;
+    check_privacy(b.privacy_level.as_deref())?;
+    // One transaction: no project without a key.
+    let mut tx = s.db.begin().await?;
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO projects (slug, name, allowed_hosts) VALUES ($1, $2, $3) RETURNING id",
     )
     .bind(&slug)
     .bind(name)
     .bind(&hosts)
-    .fetch_one(&s.db)
+    .fetch_one(&mut *tx)
     .await?;
-    let key = new_key(&s.db, id, Some("initial")).await?;
+    let project: ProjectRow = sqlx::query_as(
+        "UPDATE projects SET sensitive_paths = COALESCE($2, sensitive_paths), privacy_level = COALESCE($3, privacy_level)
+         WHERE id = $1
+         RETURNING id, slug, name, allowed_hosts, sensitive_paths, privacy_level, created_at, archived_at",
+    )
+    .bind(id)
+    .bind(&paths)
+    .bind(&b.privacy_level)
+    .fetch_one(&mut *tx)
+    .await?;
+    let (key_id, key) = new_key(&mut *tx, id, Some("initial")).await?;
+    tx.commit().await?;
     audit(
         &s,
-        auth.user_id,
+        caller.actor(),
         "project.create",
         &slug,
-        json!({ "allowed_hosts": hosts }),
+        json!({ "allowed_hosts": hosts, "sensitive_paths": project.sensitive_paths, "privacy_level": project.privacy_level }),
     )
     .await;
-    Ok(Json(json!({ "id": id, "key": key })))
+    let mut out = json!(project);
+    out["key"] = json!(key);
+    out["key_id"] = json!(key_id);
+    Ok(Json(out))
 }
 
 /// Words in page paths (ADR 0029). Paths are split at everything but letters and digits.
@@ -161,24 +232,15 @@ pub struct ProjectUpdate {
 
 pub async fn update_project(
     State(s): State<AppState>,
-    auth: Auth,
+    caller: Caller,
     Path(id): Path<i64>,
     Json(b): Json<ProjectUpdate>,
 ) -> ApiResult<StatusCode> {
-    auth.require(Role::Admin)?;
+    caller.require(Role::Admin, CONFIG_WRITE)?;
     let hosts = b.allowed_hosts.as_deref().map(check_hosts).transpose()?;
     let paths = b.sensitive_paths.as_deref().map(check_paths).transpose()?;
-    let name = b
-        .name
-        .as_deref()
-        .map(str::trim)
-        .filter(|n| !n.is_empty() && n.len() <= 120);
-    if b.privacy_level
-        .as_deref()
-        .is_some_and(|l| !matches!(l, "strict" | "identified"))
-    {
-        return Err(ApiError::bad_request("privacy_level: strict or identified"));
-    }
+    let name = b.name.as_deref().map(check_name).transpose()?;
+    check_privacy(b.privacy_level.as_deref())?;
     let n = sqlx::query(
         "UPDATE projects SET name = COALESCE($2, name), allowed_hosts = COALESCE($3, allowed_hosts),
            archived_at = CASE WHEN $4 IS NULL THEN archived_at WHEN $4 THEN COALESCE(archived_at, now()) ELSE NULL END,
@@ -187,7 +249,7 @@ pub async fn update_project(
          WHERE id = $1",
     )
     .bind(id)
-    .bind(name)
+    .bind(&name)
     .bind(&hosts)
     .bind(b.archived)
     .bind(&b.privacy_level)
@@ -201,7 +263,7 @@ pub async fn update_project(
     s.ingest.forget_all_keys();
     audit(
         &s,
-        auth.user_id,
+        caller.actor(),
         "project.update",
         id,
         json!({ "name": name, "allowed_hosts": hosts, "sensitive_paths": paths, "archived": b.archived, "privacy_level": b.privacy_level }),
@@ -217,16 +279,16 @@ pub struct NewKey {
 
 pub async fn create_key(
     State(s): State<AppState>,
-    auth: Auth,
+    caller: Caller,
     Path(id): Path<i64>,
     Json(b): Json<NewKey>,
 ) -> ApiResult<Json<Value>> {
-    auth.require(Role::Admin)?;
+    caller.require(Role::Admin, CONFIG_WRITE)?;
     let label = b
         .label
         .as_deref()
         .map(|l| crate::enrich::truncate(l.trim(), 120));
-    let key = new_key(&s.db, id, label.as_deref())
+    let (key_id, key) = new_key(&s.db, id, label.as_deref())
         .await
         .map_err(|e| match &e {
             sqlx::Error::Database(d) if d.code().as_deref() == Some("23503") => {
@@ -236,21 +298,21 @@ pub async fn create_key(
         })?;
     audit(
         &s,
-        auth.user_id,
+        caller.actor(),
         "key.create",
         id,
         json!({ "label": label }),
     )
     .await;
-    Ok(Json(json!({ "key": key })))
+    Ok(Json(json!({ "id": key_id, "key": key, "label": label })))
 }
 
 pub async fn revoke_key(
     State(s): State<AppState>,
-    auth: Auth,
+    caller: Caller,
     Path((project, key_id)): Path<(i64, i64)>,
 ) -> ApiResult<StatusCode> {
-    auth.require(Role::Admin)?;
+    caller.require(Role::Admin, CONFIG_WRITE)?;
     let key: String = sqlx::query_scalar(
         "UPDATE ingest_keys SET revoked_at = COALESCE(revoked_at, now()) WHERE id = $1 AND project_id = $2 RETURNING key",
     )
@@ -262,7 +324,7 @@ pub async fn revoke_key(
     s.ingest.forget_all_keys();
     audit(
         &s,
-        auth.user_id,
+        caller.actor(),
         "key.revoke",
         key_id,
         json!({ "project": project, "key_prefix": &key[..6] }),
@@ -314,8 +376,8 @@ pub async fn load_settings(db: &PgPool) -> Result<Settings, sqlx::Error> {
         .unwrap_or_default())
 }
 
-pub async fn get_settings(State(s): State<AppState>, auth: Auth) -> ApiResult<Json<Value>> {
-    auth.require(Role::Admin)?;
+pub async fn get_settings(State(s): State<AppState>, caller: Caller) -> ApiResult<Json<Value>> {
+    caller.require(Role::Admin, CONFIG_WRITE)?;
     let settings = load_settings(&s.db).await?;
     let cfg = &s.ingest.cfg;
     Ok(Json(json!({
@@ -325,28 +387,55 @@ pub async fn get_settings(State(s): State<AppState>, auth: Auth) -> ApiResult<Js
     })))
 }
 
+/// A whole `Settings`. Clients older than the log and span retention do not send those two: then the
+/// stored value stays, because falling back to the default could delete data.
+#[derive(Deserialize)]
+pub struct SettingsBody {
+    retention_raw_days: i64,
+    retention_hourly_days: i64,
+    retention_logs_days: Option<i64>,
+    retention_spans_days: Option<i64>,
+    noise_hosts: Vec<String>,
+}
+
+impl SettingsBody {
+    /// Validated, with the gaps filled from what is stored.
+    fn over(self, stored: Settings) -> ApiResult<Settings> {
+        if !(1..=3650).contains(&self.retention_raw_days)
+            || !(7..=3650).contains(&self.retention_hourly_days)
+        {
+            return Err(ApiError::bad_request(
+                "raw report retention must be 1–3650 days, hourly rollups 7–3650 days",
+            ));
+        }
+        let settings = Settings {
+            retention_raw_days: self.retention_raw_days,
+            retention_hourly_days: self.retention_hourly_days,
+            retention_logs_days: self
+                .retention_logs_days
+                .unwrap_or(stored.retention_logs_days),
+            retention_spans_days: self
+                .retention_spans_days
+                .unwrap_or(stored.retention_spans_days),
+            noise_hosts: check_hosts(&self.noise_hosts)?,
+        };
+        if !(1..=365).contains(&settings.retention_logs_days) {
+            return Err(ApiError::bad_request("log retention must be 1–365 days"));
+        }
+        if !(1..=365).contains(&settings.retention_spans_days) {
+            return Err(ApiError::bad_request("span retention must be 1–365 days"));
+        }
+        Ok(settings)
+    }
+}
+
 pub async fn put_settings(
     State(s): State<AppState>,
-    auth: Auth,
-    Json(b): Json<Settings>,
+    caller: Caller,
+    Json(b): Json<SettingsBody>,
 ) -> ApiResult<Json<Settings>> {
-    auth.require(Role::Admin)?;
-    if !(1..=3650).contains(&b.retention_raw_days) || !(7..=3650).contains(&b.retention_hourly_days)
-    {
-        return Err(ApiError::bad_request(
-            "Aufbewahrung: Rohdaten 1–3650 Tage, Stunden-Rollups 7–3650 Tage",
-        ));
-    }
-    if !(1..=365).contains(&b.retention_logs_days) {
-        return Err(ApiError::bad_request("log retention must be 1–365 days"));
-    }
-    if !(1..=365).contains(&b.retention_spans_days) {
-        return Err(ApiError::bad_request("span retention must be 1–365 days"));
-    }
-    let settings = Settings {
-        noise_hosts: check_hosts(&b.noise_hosts)?,
-        ..b
-    };
+    caller.require(Role::Admin, CONFIG_WRITE)?;
+    let settings = b.over(load_settings(&s.db).await?)?;
     sqlx::query(
         "INSERT INTO settings (key, value, updated_at) VALUES ('app', $1, now())
          ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()",
@@ -357,7 +446,7 @@ pub async fn put_settings(
     *s.ingest.noise_hosts.write().unwrap() = settings.noise_hosts.clone();
     audit(
         &s,
-        auth.user_id,
+        caller.actor(),
         "settings.update",
         "app",
         serde_json::to_value(&settings).unwrap_or_default(),
@@ -368,15 +457,20 @@ pub async fn put_settings(
 
 // --- Audit log ------------------------------------------------------------------------
 
-/// id, at, actor, action, target, details
-type AuditRow = (
-    i64,
-    DateTime<Utc>,
-    Option<String>,
-    String,
-    Option<String>,
-    Value,
-);
+#[derive(Serialize, sqlx::FromRow)]
+pub struct AuditRow {
+    id: i64,
+    at: DateTime<Utc>,
+    /// Name of the user or the service account.
+    actor: Option<String>,
+    service_account_id: Option<i64>,
+    /// Set together with `service_account_id`: the token the change was made with.
+    token_id: Option<i64>,
+    token: Option<String>,
+    action: String,
+    target: Option<String>,
+    details: Value,
+}
 
 #[derive(Deserialize)]
 pub struct AuditQuery {
@@ -388,22 +482,61 @@ pub async fn list_audit(
     State(s): State<AppState>,
     auth: Auth,
     Query(q): Query<AuditQuery>,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Json<Vec<AuditRow>>> {
     auth.require(Role::Admin)?;
-    let rows: Vec<AuditRow> = sqlx::query_as(
-        "SELECT a.id, a.at, u.username, a.action, a.target, a.details FROM audit_log a
+    let rows = sqlx::query_as(
+        "SELECT a.id, a.at, COALESCE(u.username, sa.name) AS actor, a.service_account_id,
+                a.service_account_token_id AS token_id, t.name AS token, a.action, a.target, a.details
+         FROM audit_log a
          LEFT JOIN users u ON u.id = a.actor_id
+         LEFT JOIN service_accounts sa ON sa.id = a.service_account_id
+         LEFT JOIN service_account_tokens t ON t.id = a.service_account_token_id
          WHERE a.id < $1 ORDER BY a.id DESC LIMIT $2",
     )
     .bind(q.before.unwrap_or(i64::MAX))
     .bind(q.limit.unwrap_or(100).clamp(1, 500))
     .fetch_all(&s.db)
     .await?;
-    let items: Vec<Value> = rows
-        .into_iter()
-        .map(|(id, at, actor, action, target, details)| {
-            json!({ "id": id, "at": at, "actor": actor, "action": action, "target": target, "details": details })
-        })
-        .collect();
-    Ok(Json(json!(items)))
+    Ok(Json(rows))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_keep_the_stored_retention_when_it_is_not_sent() {
+        let stored = Settings {
+            retention_logs_days: 90,
+            retention_spans_days: 60,
+            ..Settings::default()
+        };
+        let put = |v: Value| {
+            serde_json::from_value::<SettingsBody>(v)
+                .unwrap()
+                .over(stored.clone())
+        };
+        let mut body = json!({ "retention_raw_days": 10, "retention_hourly_days": 20, "noise_hosts": [" Ads.Example "] });
+        let got = put(body.clone()).unwrap();
+        assert_eq!(
+            (got.retention_raw_days, got.retention_hourly_days),
+            (10, 20)
+        );
+        assert_eq!(
+            (got.retention_logs_days, got.retention_spans_days),
+            (90, 60)
+        );
+        assert_eq!(got.noise_hosts, ["ads.example"]);
+        body["retention_logs_days"] = json!(7);
+        assert_eq!(put(body.clone()).unwrap().retention_logs_days, 7);
+        for (field, value) in [
+            ("retention_logs_days", 0),
+            ("retention_spans_days", 366),
+            ("retention_raw_days", 0),
+        ] {
+            let mut bad = body.clone();
+            bad[field] = json!(value);
+            assert_eq!(put(bad).unwrap_err().status, StatusCode::BAD_REQUEST);
+        }
+    }
 }

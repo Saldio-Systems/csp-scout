@@ -21,16 +21,25 @@ pub const SCOPE: &str = "uploads:write";
 /// sentry-cli recognises `sntryu_` + 64 hex as a user token and sends it unchanged.
 const PREFIX: &str = "sntryu_";
 
-fn new_token() -> String {
+/// 256 random bits as hex after `prefix`.
+pub(super) fn random_token(prefix: &str) -> String {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).expect("OS random number generator");
-    format!("{PREFIX}{}", crate::ingest::hex(&bytes))
+    format!("{prefix}{}", crate::ingest::hex(&bytes))
+}
+
+pub(super) fn has_format(prefix: &str, token: &str) -> bool {
+    token
+        .strip_prefix(prefix)
+        .is_some_and(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+fn new_token() -> String {
+    random_token(PREFIX)
 }
 
 fn well_formed(token: &str) -> bool {
-    token
-        .strip_prefix(PREFIX)
-        .is_some_and(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+    has_format(PREFIX, token)
 }
 
 #[derive(Serialize, sqlx::FromRow)]

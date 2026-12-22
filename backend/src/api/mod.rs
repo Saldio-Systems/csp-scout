@@ -1,4 +1,5 @@
-//! JSON API under `/api`. Every handler takes `Auth` (session) and checks the role it needs.
+//! JSON API under `/api`. Every handler takes `Auth` (session) and checks the role it needs. The
+//! configuration endpoints take `Caller` instead, which also accepts service account tokens (ADR 0030).
 
 pub mod admin;
 pub mod alerts;
@@ -7,6 +8,7 @@ pub mod logs;
 pub mod policies;
 pub mod query;
 pub mod releases;
+pub mod service_accounts;
 pub mod spans;
 pub mod tokens;
 pub mod views;
@@ -87,12 +89,37 @@ impl From<sqlx::Error> for ApiError {
     }
 }
 
+/// Who made a change.
+pub enum Actor {
+    User(i64),
+    ServiceAccount { id: i64, token_id: i64 },
+}
+
+impl From<i64> for Actor {
+    fn from(user_id: i64) -> Self {
+        Actor::User(user_id)
+    }
+}
+
 /// Writes one audit entry. Failures are logged, never shown to the user.
-pub async fn audit(s: &AppState, actor: i64, action: &str, target: impl ToString, details: Value) {
+pub async fn audit(
+    s: &AppState,
+    actor: impl Into<Actor>,
+    action: &str,
+    target: impl ToString,
+    details: Value,
+) {
+    let (user, account, token) = match actor.into() {
+        Actor::User(id) => (Some(id), None, None),
+        Actor::ServiceAccount { id, token_id } => (None, Some(id), Some(token_id)),
+    };
     let res = sqlx::query(
-        "INSERT INTO audit_log (actor_id, action, target, details) VALUES ($1, $2, $3, $4)",
+        "INSERT INTO audit_log (actor_id, service_account_id, service_account_token_id, action, target, details)
+         VALUES ($1, $2, $3, $4, $5, $6)",
     )
-    .bind(actor)
+    .bind(user)
+    .bind(account)
+    .bind(token)
     .bind(action)
     .bind(target.to_string())
     .bind(details)
@@ -117,7 +144,10 @@ pub fn routes() -> axum::Router<AppState> {
             "/api/projects",
             get(admin::list_projects).post(admin::create_project),
         )
-        .route("/api/projects/{id}", patch(admin::update_project))
+        .route(
+            "/api/projects/{id}",
+            get(admin::get_project).patch(admin::update_project),
+        )
         .route("/api/projects/{id}/keys", post(admin::create_key))
         .route(
             "/api/projects/{id}/keys/{key_id}",
@@ -136,6 +166,22 @@ pub fn routes() -> axum::Router<AppState> {
         .route("/api/audit", get(admin::list_audit))
         .route("/api/tokens", get(tokens::list).post(tokens::create))
         .route("/api/tokens/{id}", axum::routing::delete(tokens::revoke))
+        .route(
+            "/api/service-accounts",
+            get(service_accounts::list).post(service_accounts::create),
+        )
+        .route(
+            "/api/service-accounts/{id}",
+            patch(service_accounts::update),
+        )
+        .route(
+            "/api/service-accounts/{id}/tokens",
+            post(service_accounts::create_token),
+        )
+        .route(
+            "/api/service-accounts/{id}/tokens/{token_id}",
+            axum::routing::delete(service_accounts::revoke_token),
+        )
         .route("/api/query/kpis", post(query::kpis))
         .route("/api/query/timeseries", post(query::timeseries))
         .route("/api/query/topn", post(query::topn))
@@ -184,7 +230,9 @@ pub fn routes() -> axum::Router<AppState> {
         )
         .route(
             "/api/integrations/{id}",
-            patch(alerts::update_integration).delete(alerts::delete_integration),
+            get(alerts::get_integration)
+                .patch(alerts::update_integration)
+                .delete(alerts::delete_integration),
         )
         .route(
             "/api/integrations/{id}/test",
@@ -200,7 +248,9 @@ pub fn routes() -> axum::Router<AppState> {
         )
         .route(
             "/api/alerts/{id}",
-            patch(alerts::update_rule).delete(alerts::delete_rule),
+            get(alerts::get_rule)
+                .patch(alerts::update_rule)
+                .delete(alerts::delete_rule),
         )
         .route("/api/alerts/{id}/deliveries", get(alerts::rule_deliveries))
         .route("/api/stream", get(crate::stream::stream))
