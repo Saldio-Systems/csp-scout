@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { ReportDetail } from '~/utils/types'
+import type { Issue, ReportDetail } from '~/utils/types'
 
 const props = defineProps<{ id: number | null }>()
 const emit = defineEmits<{ close: [] }>()
@@ -9,15 +9,29 @@ const { state } = useScope()
 
 const r = ref<ReportDetail>()
 const error = ref<string>()
+/** The issue holds the risk for Copy for LLM. Loaded up front: Safari allows copying only right on the click. */
+const issue = ref<Issue>()
+const issuePending = ref(false)
 watch(() => props.id, async (id) => {
   r.value = undefined
   error.value = undefined
+  issue.value = undefined
+  issuePending.value = false
   if (id == null) return
   try {
-    r.value = await api<ReportDetail>(`/api/reports/${id}`)
+    const report = await api<ReportDetail>(`/api/reports/${id}`)
+    if (props.id !== id) return
+    issuePending.value = report.issue_id != null
+    r.value = report
   } catch (e) {
-    error.value = errorMessage(e)
+    if (props.id === id) error.value = errorMessage(e)
+    return
   }
+  if (!issuePending.value) return
+  const d = await api<{ issue: Issue }>(`/api/issues/${r.value.issue_id}`).catch(() => undefined)
+  if (props.id !== id) return
+  issue.value = d?.issue
+  issuePending.value = false
 }, { immediate: true })
 
 const rows = computed(() => {
@@ -97,6 +111,7 @@ async function similar() {
     </template>
     <template #footer>
       <div v-if="r" class="flex w-full flex-wrap gap-2">
+        <CopyLlm size="md" :text="() => reportPrompt(r!, issue)" :disabled="issuePending" />
         <UButton :label="t('report.similar')" icon="i-lucide-list-filter" color="neutral" variant="outline" @click="similar" />
         <UButton v-if="r.issue_id" :label="t('report.toIssue')" icon="i-lucide-shield-alert" :to="link(`/issues/${r.issue_id}`)" @click="emit('close')" />
       </div>

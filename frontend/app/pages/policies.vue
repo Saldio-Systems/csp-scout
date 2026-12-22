@@ -73,8 +73,9 @@ const columns: TableColumn<CoverageRow>[] = [
                 <span class="font-medium text-highlighted">{{ t('policies.firstSeen', { date: dateTime(p.first_seen) }) }}</span>
                 <span class="text-muted">· {{ t('policies.lastSeen', { ago: ago(p.last_seen) }) }} · {{ t('policies.reports', { n: short(p.report_count) }) }}</span>
                 <span v-if="p.variants > 1" class="text-xs text-dimmed">· {{ t('policies.variants', { n: p.variants }) }}</span>
-                <span class="ml-auto flex gap-1">
+                <span class="ml-auto flex items-center gap-1">
                   <UBadge v-for="c in counts(p)" :key="c.s" :color="COLOR[c.s]" variant="subtle" size="sm" :label="`${c.n} ${t(`policies.severity.${c.s}`)}`" />
+                  <CopyLlm size="xs" :text="() => policyPrompt(p)" />
                 </span>
               </div>
               <ul v-if="p.findings.length" class="mt-2 space-y-1 text-sm">

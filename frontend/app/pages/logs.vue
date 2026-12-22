@@ -186,7 +186,10 @@ async function exportAs(format: 'csv' | 'jsonl') {
                 <span v-if="l.environment || l.release" class="hidden shrink-0 text-xs text-muted md:inline">{{ [l.environment, l.release].filter(Boolean).join(' · ') }}</span>
               </button>
               <div v-if="open.has(l.id)" class="space-y-2 bg-elevated/40 px-4 py-3 text-sm">
-                <p class="mono whitespace-pre-wrap break-all">{{ l.body }}</p>
+                <div class="flex items-start gap-3">
+                  <p class="mono min-w-0 flex-1 whitespace-pre-wrap break-all">{{ l.body }}</p>
+                  <CopyLlm size="xs" class="shrink-0" :text="() => logPrompt(l)" />
+                </div>
                 <dl class="grid gap-x-6 gap-y-1 sm:grid-cols-[12rem_1fr]">
                   <template v-if="l.template"><dt class="text-muted">{{ t('logs.template') }}</dt><dd class="mono break-all">{{ l.template }}</dd></template>
                   <template v-if="l.trace_id">
