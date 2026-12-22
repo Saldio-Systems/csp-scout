@@ -5,9 +5,15 @@
 use serde_json::Value;
 use sqlx::PgPool;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::time::{Duration, Instant};
 
 pub const MAX_RULES: usize = 2000;
 const MAX_PATTERN: usize = 500;
+/// File names and modules looked at per issue.
+const MAX_VALUES: usize = 200;
+/// Per project and dispatcher tick. The dispatcher sends everyone's alerts, so one project's rules
+/// must not hold it up; issues not reached in time stay unassigned.
+const BUDGET: Duration = Duration::from_secs(5);
 
 #[derive(Debug, PartialEq)]
 enum Field {
@@ -87,7 +93,7 @@ impl Rule {
         }
     }
 
-    /// Follows all possible states at once, so no pattern can take exponential time.
+    /// Follows all possible states at once, so a match costs at most pattern times text.
     fn matches_text(&self, text: &str) -> bool {
         let folded;
         let text = if self.fold {
@@ -136,6 +142,10 @@ impl Rule {
 
     /// Marks a state and those reachable without reading a character.
     fn enter(&self, states: &mut [bool], i: usize) {
+        // Already entered, with all that follows: a long run of `*` must not cost n² per character.
+        if states[i] {
+            return;
+        }
         states[i] = true;
         match self.tokens.get(i) {
             Some(Token::Many { .. }) => self.enter(states, i + 1),
@@ -305,6 +315,25 @@ pub fn names(rules: &[Rule]) -> BTreeSet<&str> {
         .collect()
 }
 
+#[derive(Debug, PartialEq)]
+struct TimeUp;
+
+fn last_match<'a>(
+    rules: &'a [Rule],
+    s: &Subject,
+    until: Instant,
+) -> Result<Option<&'a Rule>, TimeUp> {
+    for r in rules.iter().rev() {
+        if Instant::now() >= until {
+            return Err(TimeUp);
+        }
+        if r.matches(s) {
+            return Ok(Some(r));
+        }
+    }
+    Ok(None)
+}
+
 /// The rules of one project with the users their names stand for.
 struct Ownership {
     codeowners: Vec<Rule>,
@@ -316,15 +345,23 @@ struct Ownership {
 impl Ownership {
     /// The last matching rule decides, also when none of its owners is an active user: an
     /// earlier, more general rule would name the wrong person.
-    fn owner(&self, s: &Subject, active: &HashMap<String, i64>) -> Option<i64> {
-        if let Some(r) = self.rules.iter().rev().find(|r| r.matches(s)) {
-            return r.owners.iter().find_map(|o| active.get(o).copied());
+    /// `Err` when the time is up.
+    fn owner_until(
+        &self,
+        s: &Subject,
+        active: &HashMap<String, i64>,
+        until: Instant,
+    ) -> Result<Option<i64>, TimeUp> {
+        if let Some(r) = last_match(&self.rules, s, until)? {
+            return Ok(r.owners.iter().find_map(|o| active.get(o).copied()));
         }
-        let r = self.codeowners.iter().rev().find(|r| r.matches(s))?;
-        r.owners
+        let Some(r) = last_match(&self.codeowners, s, until)? else {
+            return Ok(None);
+        };
+        Ok(r.owners
             .iter()
             .filter_map(|o| self.owners.get(o).copied())
-            .find(|id| active.values().any(|a| a == id))
+            .find(|id| active.values().any(|a| a == id)))
     }
 }
 
@@ -389,13 +426,20 @@ pub async fn assign(db: &PgPool, issues: &[(i64, i64)]) -> Result<(), sqlx::Erro
         .await?;
         let users = active.clone();
         // Many rules times many stack frames: not on a thread that serves requests.
-        let found: Vec<(i64, i64)> = tokio::task::spawn_blocking(move || {
-            rows.into_iter()
-                .filter_map(|row| {
-                    let id = row.0;
-                    Some((id, ownership.owner(&subject(row), &users)?))
-                })
-                .collect()
+        let found = tokio::task::spawn_blocking(move || {
+            let until = Instant::now() + BUDGET;
+            let mut found: Vec<(i64, i64)> = vec![];
+            for row in rows {
+                let id = row.0;
+                match ownership.owner_until(&subject(row), &users, until) {
+                    Ok(user) => found.extend(user.map(|u| (id, u))),
+                    Err(TimeUp) => {
+                        tracing::warn!(project, "ownership rules too slow, issues stay unassigned");
+                        break;
+                    }
+                }
+            }
+            found
         })
         .await
         .map_err(|e| sqlx::Error::Io(std::io::Error::other(e)))?;
@@ -435,8 +479,10 @@ fn subject(row: SubjectRow) -> Subject {
         );
         modules.extend(f["module"].as_str());
     }
-    s.paths.extend(paths.into_iter().map(str::to_owned));
-    s.modules.extend(modules.into_iter().map(str::to_owned));
+    s.paths
+        .extend(paths.into_iter().take(MAX_VALUES).map(str::to_owned));
+    s.modules
+        .extend(modules.into_iter().take(MAX_VALUES).map(str::to_owned));
     let (mut urls, mut tags) = (BTreeSet::new(), BTreeSet::new());
     for one in seen.iter().flat_map(|v| v.as_array().into_iter().flatten()) {
         urls.extend(one["url"].as_str());
@@ -582,5 +628,48 @@ mod tests {
         assert!(!rule.matches(&path(&format!("{}c", "a".repeat(500)))));
         assert!(!rule.matches(&path(&format!("b{}", "a".repeat(500)))));
         assert!(start.elapsed().as_secs() < 2);
+    }
+
+    impl Ownership {
+        /// The owner when time does not run out.
+        fn owner(&self, s: &Subject, active: &HashMap<String, i64>) -> Option<i64> {
+            self.owner_until(s, active, Instant::now() + BUDGET)
+                .unwrap()
+        }
+    }
+
+    #[test]
+    fn no_owner_when_time_is_up() {
+        let o = Ownership {
+            rules: parse_rules("path:* anna").unwrap(),
+            codeowners: Vec::new(),
+            owners: HashMap::from([("anna".to_string(), 1)]),
+        };
+        let past = Instant::now();
+        assert_eq!(
+            o.owner_until(
+                &path("a.ts"),
+                &HashMap::from([("anna".to_owned(), 1)]),
+                past
+            ),
+            Err(TimeUp),
+            "never a guess from the rules read so far"
+        );
+    }
+
+    #[test]
+    fn long_wildcard_runs_stay_fast() {
+        let start = Instant::now();
+        let text = format!("{}c", "a/".repeat(1000));
+        for pattern in ["*a".repeat(200) + "b", "*".repeat(499) + "b"] {
+            let rule = &parse_rules(&format!("path:{pattern} anna")).unwrap()[0];
+            // Contains the literal, so the quick check does not answer.
+            assert!(!rule.matches(&path(&format!("b{text}"))));
+        }
+        for pattern in ["**/".repeat(160) + "b", "*".repeat(498) + "b"] {
+            let rules = parse_codeowners(&format!("{pattern} @a")).0;
+            assert!(!rules[0].matches(&path(&format!("bx/{text}"))));
+        }
+        assert!(start.elapsed().as_secs() < 1, "{:?}", start.elapsed());
     }
 }
