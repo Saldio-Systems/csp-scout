@@ -311,36 +311,41 @@ fn finish(project_id: i64, p: Parts, ctx: &Ctx) -> Option<Span> {
 /// URLs in a name lose credentials and fragment, and their query unless kept. Any other word loses
 /// its query too; `#` is cut only from paths, so CSS selectors (`button#slow`) keep it.
 fn clean_urls(name: &str, strip_query: bool) -> String {
+    let plain = |tok: &str| {
+        let mut end = tok.len();
+        if strip_query && let Some(q) = tok.find('?') {
+            end = q;
+        }
+        if tok.starts_with('/')
+            && let Some(h) = tok.find('#')
+        {
+            end = end.min(h);
+        }
+        end
+    };
     name.split_whitespace()
         .map(|tok| {
             let Some(sep) = tok.find("://") else {
-                let cut = match tok.find('#') {
-                    Some(h) if tok.starts_with('/') => h,
-                    _ => tok.len(),
-                };
-                let tok = &tok[..cut];
-                return match tok.find('?') {
-                    Some(q) if strip_query => tok[..q].to_owned(),
-                    _ => tok.to_owned(),
-                };
+                return tok[..plain(tok)].to_owned();
             };
             // The URL starts at its scheme, wherever that is in the word (`jdbc:postgresql://`,
             // `url=https://`, `(https://`).
             let start = tok[..sep]
-                .rfind(|c: char| !(c.is_ascii_alphanumeric() || "+-.".contains(c)))
-                .map_or(0, |i| i + 1);
+                .char_indices()
+                .rev()
+                .find(|(_, c)| !(c.is_ascii_alphanumeric() || "+-.".contains(*c)))
+                .map_or(0, |(i, c)| i + c.len_utf8());
             let (prefix, url) = tok.split_at(start);
-            let clean = clean_url(url, strip_query).map_or_else(
-                || {
-                    // Unparseable: nothing up to the last `@` (a password may hold `/`, `?` or
-                    // `#`), nothing from the first `?` or `#` on.
-                    let (scheme, rest) = url.split_at(sep - start + 3);
-                    let rest = &rest[rest.rfind('@').map_or(0, |a| a + 1)..];
-                    format!(
-                        "{scheme}{}",
-                        &rest[..rest.find(['?', '#']).unwrap_or(rest.len())]
-                    )
-                },
+            // A query or fragment before the URL (`/cb?token=…&next=https://…`) takes the rest along.
+            if plain(prefix) < prefix.len() {
+                return prefix[..plain(prefix)].to_owned();
+            }
+            // Nothing up to the last `@`: a password may hold `/`, `?` or `#`, and no `user:pass@`
+            // is left anywhere, nor in a URL inside this one. An `@` in a path costs that detail.
+            let (scheme, rest) = url.split_at(sep - start + 3);
+            let url = format!("{scheme}{}", &rest[rest.rfind('@').map_or(0, |a| a + 1)..]);
+            let clean = clean_url(&url, strip_query).map_or_else(
+                || url[..url.find(['?', '#']).unwrap_or(url.len())].to_owned(),
                 |u| u.full,
             );
             truncate(&format!("{prefix}{clean}"), MAX_URL)
@@ -559,9 +564,11 @@ fn process(raws: &[Raw], cfg: &Config) -> (Vec<Span>, u64) {
             user_secret: &cfg.user_secret,
             received_at: r.received_at,
         };
-        match parse(r.project_id, &r.payload, &ctx) {
-            Some(s) => spans.extend(s),
-            None => invalid += 1,
+        // A panic drops this item, not the batch with other projects' spans.
+        let parsed = std::panic::catch_unwind(|| parse(r.project_id, &r.payload, &ctx));
+        match parsed {
+            Ok(Some(s)) => spans.extend(s),
+            _ => invalid += 1,
         }
     }
     (spans, invalid)
@@ -920,6 +927,26 @@ mod tests {
             (
                 "GET\thttps://bob:s3cret@h.example/a\nnext",
                 "GET https://h.example/a next",
+            ),
+            // A scheme after a character of several bytes.
+            (
+                "GET \u{201c}https://bob:s3cret@h.example/a",
+                "GET \u{201c}https://h.example/a",
+            ),
+            // A query or fragment before the URL.
+            ("GET /cb?token=s3cret&next=https://h.example/", "GET /cb"),
+            (
+                "GET /cb#access_token=s3cret&u=https://h.example/",
+                "GET /cb",
+            ),
+            // A URL inside a parseable one, and an `@` that looks like part of the path.
+            (
+                "GET https://h.example/?next=https://bob:s3cret@x.example/#t",
+                "GET https://x.example/",
+            ),
+            (
+                "GET https://bob/s3cret@h.example/a",
+                "GET https://h.example/a",
             ),
         ] {
             assert_eq!(name("http.client", raw), want, "{raw}");
