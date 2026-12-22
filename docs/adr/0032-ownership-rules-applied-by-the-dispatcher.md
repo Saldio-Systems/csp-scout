@@ -22,7 +22,7 @@ We will let each project have ownership rules as text, and apply them in the ale
 - **Own rules** come after the CODEOWNERS file and so win over it. They name users, and saving fails on an unknown one.
 - **CODEOWNERS** is pasted. Each name in it is matched to a user once, by hand. Names without a user are shown and assign nobody. Lines GitHub does not support (`!`, sections) are listed and skipped.
 - **Paths match from any folder on**, so `/docs/` also matches `packages/docs/`.
-- **Limits:** 2000 rules and 200 kB per text. The matcher is our own and follows all states at once, so no pattern takes exponential time.
+- **Limits:** 2000 rules and 200 kB per text. The matcher is our own; a match costs at most pattern times text. Each project has 5 seconds per run of the dispatcher, because alerts of all projects wait for it. Issues not reached in that time stay unassigned, with a warning in the log.
 - **Access:** analysts and admins edit, everyone reads, changes are audited. The rules are not part of the configuration API ([0030](0030-service-accounts-and-configuration-api.md)), whose contract could then only grow.
 
 ## Consequences
