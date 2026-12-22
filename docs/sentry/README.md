@@ -110,6 +110,11 @@ Sources: <https://docs.sentry.io/concepts/data-management/event-grouping/>, Sent
   3. `POST /api/0/organizations/{org}/artifactbundle/assemble/` with `{checksum, chunks, projects}` → `{state: created|assembling|ok|error|not_found, missingChunks}`. The CLI calls it once, uploads the missing chunks, then polls until `ok` or `error` (at least one more call after the upload).
 - Tokens: `sntryu_` + 64 hex is a user token to sentry-cli; other formats are sent unchanged, without the org and URL an org token (`sntrys_…`) embeds.
 - sentry-cli 4 (`@sentry/cli` ≥ 4, a JavaScript rewrite) uses the same three endpoints and form fields; it also offers `zstd` when the server lists it. Verified against CSP Scout with `scripts/sentry-demo`.
+- **Commits of a release** (`releases set-commits`, captured from sentry-cli 2.58.6 and 4.9.0; Bearer token, scope `releases:write`, ADR 0033):
+  - Both send `PUT /api/0/organizations/{org}/releases/{version}/` with `{"commits": [{id, message, author_name, author_email, timestamp, patch_set: [{path, type}]}]}`, newest first, 20 by default. The body names **no project**. `{version}` is percent-encoded.
+  - 4 with `--local` sends only that, always the last 20 commits. With `--auto` it first asks `GET …/repos/`, which must answer 200 (`[]`: no repository), and `GET …/releases/{version}/previous-with-commits/`, and falls back to the local history. Without new commits it only sends `GET …/releases/{version}/`, which must answer 200.
+  - 2 asks `GET …/repos/?cursor=`, sends `POST /api/0/projects/{org}/{project}/releases/` with `{version, projects}`, then asks `previous-with-commits`. That answers `{}`, or a full release (`version`, `dateCreated`, `newGroups`, `projects`, …) with `lastCommit: {id}`.
+  - `releases new` and `finalize` use `POST …/releases/` and `PUT …/releases/{version}/` with `dateReleased`, in 2 below `/projects/{org}/{project}/`.
 - The bundle is a zip with a manifest of `minified_source` and `source_map` entries, each with a `debug-id` header.
 - Symbolication: frame `abs_path` (browser SDKs send only `filename`, which then counts) = image `code_file` → image `debug_id` → source map → token at (line − 1, column − 1) → original file, line, column, context from `sourcesContent`, function name from scopes.
 

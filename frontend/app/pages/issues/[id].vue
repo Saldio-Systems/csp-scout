@@ -230,6 +230,18 @@ const lists = computed(() => d.value ? [
           </dl>
         </section>
         <template v-if="isError">
+          <Panel v-if="d.suspect_commits?.length" :title="t('issue.suspectCommits')" :hint="t('issue.suspectCommitsHint', { release: i!.first_release })">
+            <ul class="divide-y divide-default">
+              <li v-for="c in d.suspect_commits" :key="c.sha" class="py-2 text-sm">
+                <p class="flex flex-wrap items-baseline gap-x-3">
+                  <code class="mono text-xs text-muted" :title="c.sha">{{ c.sha.slice(0, 10) }}</code>
+                  <span class="min-w-0 break-words font-medium">{{ c.message || '–' }}</span>
+                </p>
+                <p class="text-xs text-muted"><template v-if="c.author">{{ c.author }} · </template>{{ dateTime(c.committed_at) }}</p>
+                <p v-for="f in c.files" :key="f" class="mono break-all text-xs text-muted">{{ f }}</p>
+              </li>
+            </ul>
+          </Panel>
           <Panel :title="picked ? t('issue.eventAt', { at: dateTime(picked.received_at) }) : t('issue.latestEvent')" :empty="!ev">
             <template v-if="picked || traceId" #actions>
               <UButton v-if="traceId" :label="t('trace.open')" icon="i-lucide-waypoints" size="xs" color="neutral" variant="ghost" :to="link(`/traces/${traceId}`)" />

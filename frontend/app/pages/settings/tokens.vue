@@ -8,8 +8,13 @@ const toast = useToast()
 const tokens = ref<ApiToken[]>([])
 const busy = ref(false)
 const createOpen = ref(false)
-const form = reactive({ name: '', projects: [] as number[] })
-const created = ref<{ name: string; token: string; slug: string } | null>(null)
+const SCOPES = [
+  { value: 'uploads:write', label: 'uploads:write', description: t('tokens.scopeUploads') },
+  { value: 'releases:write', label: 'releases:write', description: t('tokens.scopeReleases') },
+]
+const empty = () => ({ name: '', projects: [] as number[], scopes: ['uploads:write'] })
+const form = reactive(empty())
+const created = ref<{ name: string; token: string; slug: string; scopes: string[] } | null>(null)
 const confirm = ref<ApiToken | null>(null)
 
 async function load() {
@@ -26,10 +31,10 @@ const slug = (id: number) => projects.value.find((p) => p.id === id)?.slug ?? `#
 async function create() {
   busy.value = true
   try {
-    const r = await api<{ token: string }>('/api/tokens', { body: { name: form.name, projects: form.projects } })
-    created.value = { name: form.name, token: r.token, slug: slug(form.projects[0]!) }
+    const r = await api<{ token: string }>('/api/tokens', { body: { name: form.name, projects: form.projects, scopes: form.scopes } })
+    created.value = { name: form.name, token: r.token, slug: slug(form.projects[0]!), scopes: form.scopes }
     createOpen.value = false
-    Object.assign(form, { name: '', projects: [] })
+    Object.assign(form, empty())
     toast.add({ title: t('tokens.created'), color: 'success', icon: 'i-lucide-check' })
     await load()
   } catch (e) {
@@ -53,13 +58,13 @@ async function revoke() {
   }
 }
 
-const usage = (c: { token: string; slug: string }) => [
+const usage = (c: { token: string; slug: string; scopes: string[] }) => [
   `export SENTRY_URL=${location.origin}`,
   `export SENTRY_AUTH_TOKEN=${c.token}`,
   'export SENTRY_ORG=default',
   `export SENTRY_PROJECT=${c.slug}`,
-  'npx @sentry/cli sourcemaps inject ./dist',
-  'npx @sentry/cli sourcemaps upload ./dist',
+  ...(c.scopes.includes('uploads:write') ? ['npx @sentry/cli sourcemaps inject ./dist', 'npx @sentry/cli sourcemaps upload ./dist'] : []),
+  ...(c.scopes.includes('releases:write') ? ['npx @sentry/cli releases set-commits "$RELEASE" --local'] : []),
 ].join('\n')
 </script>
 
@@ -79,6 +84,7 @@ const usage = (c: { token: string; slug: string }) => [
         <CopyCode :code="created.token" />
         <p class="mb-2 mt-4">{{ t('tokens.usage') }}</p>
         <CopyCode :code="usage(created)" />
+        <p v-if="created.scopes.includes('releases:write')" class="mt-2">{{ t('tokens.usageRelease') }}</p>
       </template>
     </UAlert>
 
@@ -104,12 +110,13 @@ const usage = (c: { token: string; slug: string }) => [
           <UFormField :label="t('tokens.projects')" required>
             <USelectMenu v-model="form.projects" :items="projectItems" value-key="value" multiple class="w-full" />
           </UFormField>
+          <UCheckboxGroup v-model="form.scopes" :legend="t('tokens.scopes')" :items="SCOPES" />
         </form>
       </template>
       <template #footer>
         <div class="flex w-full justify-end gap-2">
           <UButton :label="t('common.cancel')" color="neutral" variant="ghost" @click="createOpen = false" />
-          <UButton :label="t('common.create')" type="submit" form="new-token" :loading="busy" :disabled="!form.name.trim() || !form.projects.length" />
+          <UButton :label="t('common.create')" type="submit" form="new-token" :loading="busy" :disabled="!form.name.trim() || !form.projects.length || !form.scopes.length" />
         </div>
       </template>
     </UModal>

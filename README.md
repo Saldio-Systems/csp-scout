@@ -121,7 +121,7 @@ Sentry.init({ dsn: "https://<key>@cspscout.example.org/<project id>" })
 
 Envelopes are authenticated, decompressed (`gzip`, `deflate`, `br`, `zstd`), rate-limited and answered as Sentry does. Error events become issues next to the CSP issues (grouping: [ADR 0016](docs/adr/0016-error-grouping-v1.md)). An error issue shows the exception chain with source lines, breadcrumbs, context, tag distribution and every event, and the logs of the same trace around it. Logs (`enableLogs: true`, `Sentry.logger.*`, `consoleLoggingIntegration`) have their own page: search in the message, filters on level, release, environment, trace and any attribute (`attr.<key>`), a histogram by level, live tail and CSV/JSON Lines export; they are kept 14 days (Settings → General). Sessions (`browserSessionIntegration`, on by default in `@sentry/browser`; request mode in server SDKs) feed the **Releases** page: crash-free sessions and users, adoption, crashes and errors per release, by environment, kept 13 months. User feedback (`feedbackIntegration`, `captureFeedback`, the old `user_report`) becomes an issue of type *Feedback* with its screenshot and a link to the error it was sent about ([ADR 0024](docs/adr/0024-release-health-and-user-feedback.md)). Traces (`tracesSampleRate`, `browserTracingIntegration`; transactions and span v2 alike) open as a waterfall with the errors and logs of the trace, linked from errors and logs. **Spans** shows count, average, p75 and p95 per operation and per description (SQL values and ids in URLs replaced), with the slowest spans of each; **Web Vitals** shows the p75 of LCP, INP, CLS, FCP and TTFB per page and release. Spans are kept 14 days (Settings → General). The other item types are accepted and dropped until their phase. SDK drop counts from `client_report` show up in `/metrics` (`cspscout_sentry_client_discarded_total`).
 
-**Source maps.** Create an upload token under **Settings → Upload tokens** (analysts and admins; the token can only upload for its projects and read nothing, [ADR 0014](docs/adr/0014-project-scoped-upload-tokens.md)). Then, after a build with source maps:
+**Source maps.** Create an upload token under **Settings → Upload tokens** (analysts and admins; the token can only write for its projects and cannot read reports or errors, [ADR 0014](docs/adr/0014-project-scoped-upload-tokens.md)). Then, after a build with source maps:
 
 ```sh
 export SENTRY_URL=https://cspscout.example.org SENTRY_AUTH_TOKEN=sntryu_… SENTRY_ORG=default SENTRY_PROJECT=<project slug>
@@ -130,6 +130,14 @@ npx @sentry/cli sourcemaps upload ./dist
 ```
 
 Stack frames of later events show the original file, line, function and code. Only bundles with debug IDs count (`inject`, or the Sentry bundler plugins); release-based matching is not supported. Files are kept in the blob store ([ADR 0012](docs/adr/0012-blob-storage-via-object-store.md)): the `blob-data` volume, or an S3-compatible bucket with `S3_BUCKET` and `AWS_*` (see `.env.example`); several backend instances need S3. A map nobody used for 90 days is deleted. `scripts/sentry-demo` is a small app to try it. `scripts/policy-demo` (`just demo`) is a page that breaks its CSP and Permissions-Policy on purpose and sends the reports and a Sentry error to a local CSP Scout.
+
+**Suspect commits.** An error issue can show which commits probably caused it: up to three commits that were new in the release the error first appeared in and changed a file of its stack trace. Create an upload token with the scope `releases:write` and send the commits of each release from CI, with the same variables as above:
+
+```sh
+npx @sentry/cli releases set-commits "$RELEASE" --local
+```
+
+`RELEASE` is the release name the SDK sends (`Sentry.init({ release })`). The job needs the Git history (GitHub Actions: `fetch-depth: 0` for `actions/checkout`). CSP Scout needs no access to the repository. It keeps the hash, author name, time, changed files and first line of the message for 90 days, never the author's e-mail address. The commits count for every project of the token, so use one token per project if release names such as `1.0` occur in several. Minified frames need source maps to match. See [ADR 0033](docs/adr/0033-suspect-commits-from-sentry-cli.md).
 
 CSP reports that go to Sentry today only change the host: `report-uri https://cspscout.example.org/api/<project id>/security/?sentry_key=<key>&sentry_environment=prod` stores them like `/r/<key>` reports (`sentry_environment` and `sentry_release` become `env` and `release`).
 
