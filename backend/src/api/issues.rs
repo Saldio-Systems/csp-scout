@@ -789,15 +789,18 @@ pub async fn merge(
     let first = rows.iter().map(|r| r.3).min().unwrap_or(target.3);
     let last = rows.iter().map(|r| r.4).max().unwrap_or(target.4);
     let count: i64 = rows.iter().map(|r| r.5).sum();
-    // Highest risk and every reason (ADR 0029); the target's own reasons win.
+    // Highest risk and the reasons of all (ADR 0029); the target's own come first.
     let risk_level = rows.iter().fold(None, |max, r| match r.6.as_deref() {
         Some(l) => Some(risk::higher(max, l)),
         None => max,
     });
-    let mut risk_reasons = target.7.clone();
-    for reason in rows.iter().flat_map(|r| &r.7) {
-        risk::add(&mut risk_reasons, reason.clone(), false);
-    }
+    let scored: Vec<&[String]> = [target]
+        .into_iter()
+        .chain(rows.iter().filter(|r| r.0 != id))
+        .filter(|r| r.6.is_some())
+        .map(|r| r.7.as_slice())
+        .collect();
+    let risk_reasons = risk::merge(&scored);
     let run = |sql: &'static str| {
         let mut q = QueryBuilder::<Postgres>::new(sql);
         q.push_bind(id);

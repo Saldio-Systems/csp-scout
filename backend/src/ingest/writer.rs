@@ -21,6 +21,8 @@ pub const CHANNEL: &str = "cspscout:ingest";
 const CHUNK: usize = 1000;
 /// How long a blocked host counts as new in the risk of its issues.
 const NEW_HOST_AGE: TimeDelta = TimeDelta::hours(24);
+/// Policies read per issue and batch to score its risk.
+const MAX_POLICIES: usize = 10;
 
 #[derive(Serialize, Default, Debug)]
 pub struct Summary {
@@ -534,6 +536,8 @@ async fn score_issues(
     .map(|(id, hosts, paths)| (id, (hosts, paths)))
     .collect();
     let mut found: BTreeMap<i64, Vec<String>> = BTreeMap::new();
+    // Issues with a report whose policy does not allow the host.
+    let mut not_allowed = HashSet::new();
     for ((project, fp), reports) in groups {
         let Some(id) = issue_ids.get(&(project, fp.to_vec())) else {
             continue;
@@ -543,13 +547,24 @@ async fn score_issues(
         };
         let out = found.entry(*id).or_default();
         let first = reports[0];
-        let host = risk::host_signals(first, allowed_hosts);
-        if !host.iter().any(|s| s == risk::OWN_HOST)
-            && recent_hosts.contains(&(project, first.blocked_host.clone()))
-        {
-            out.push(risk::NEW_HOST.into());
+        // One report per policy, because the policy can be forged.
+        let mut policies = BTreeSet::new();
+        let per_policy = reports
+            .iter()
+            .filter(|v| policies.insert(v.policy.as_ref().map(|p| &p.0)))
+            .take(MAX_POLICIES);
+        for v in per_policy {
+            let host = risk::host_signals(v, allowed_hosts);
+            let has = |signal: &str| host.iter().any(|s| s == signal);
+            if v.policy.is_some() && !has(risk::ALLOWED_HOST) && !has(risk::OWN_HOST) {
+                not_allowed.insert(*id);
+            }
+            if !has(risk::OWN_HOST) && recent_hosts.contains(&(project, first.blocked_host.clone()))
+            {
+                out.push(risk::NEW_HOST.into());
+            }
+            out.extend(host);
         }
-        out.extend(host);
         out.extend(
             reports
                 .iter()
@@ -564,6 +579,10 @@ async fn score_issues(
         let mut reasons = s.reasons.clone();
         for signal in signals {
             risk::add(&mut reasons, signal, s.level.is_some());
+        }
+        // One real report is enough to undo a policy that was forged before it.
+        if not_allowed.contains(&id) {
+            reasons.retain(|r| r != risk::ALLOWED_HOST);
         }
         let level = risk::higher(s.level.as_deref(), risk::level(&reasons)).to_owned();
         if s.level.as_ref() == Some(&level) && s.reasons == reasons {

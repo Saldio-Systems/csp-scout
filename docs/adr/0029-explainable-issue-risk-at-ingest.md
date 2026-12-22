@@ -18,8 +18,8 @@ We will derive a **risk** (`high`, `medium`, `low`) for every `csp` and `integri
 
 - **Strong signals:** lookalike host; a sample that sends data out (`fetch('//`, `new Image().src`). One gives `high`.
 - **Weak signals:** blocked host first seen in the project less than 24 h ago; sensitive page; suspicious TLD (fixed list); suspicious code in the sample. Three give `high`, two `medium`, otherwise `low`.
-- **Signs of a misconfiguration:** the host is the site's own, or the policy allows it in another directive. They give `low`, but never against a strong signal, and count only in the first scored batch.
-- **The level never goes down.** Signals accumulate, one reason per signal. A merge keeps the highest level and all reasons. The team closes a case with its status.
+- **Signs of a misconfiguration:** the host is the site's own, or the policy allows it in another directive. They give `low`, but never against a strong signal, and count only in the first scored batch. "Allowed in another directive" is dropped again as soon as one report carries a policy that does not allow the host.
+- **The level never goes down.** Signals accumulate, one reason per signal. A merge keeps the highest level and all reasons, but a sign of a misconfiguration only when every merged issue has it. The team closes a case with its status.
 - **Comparison data** is the project's `allowed_hosts` and the page host and policy of the report itself, not other reports of the project. A forged report cannot change how other issues are judged.
 - **Lookalikes** compare registrable domains (Public Suffix List, crate `psl`, compiled in): punycode and confusable characters, small edit distance, and names built around the site's own brand (`example-cdn.com`). Generic words (`cdn`, `api`, …) never count. The same name under another TLD counts only under a suspicious TLD, since it usually has the same owner.
 - **Sensitive pages** are whole words in the path, per project in `projects.sensitive_paths`, with defaults that also apply to existing projects.
@@ -30,7 +30,7 @@ We will derive a **risk** (`high`, `medium`, `low`) for every `csp` and `integri
 
 - Positive: the issue list can be sorted by what looks like an attack, and every level can be explained.
 - Negative: two more statements per ingest batch (read the projects, update issues whose risk changed), and a new dependency whose domain list ages until it is updated.
-- Negative: it is a heuristic. A forged report that arrives before the first real one can hold weak signals down, and forged reports can raise a level.
+- Negative: it is a heuristic. A forged policy can hold weak signals down until the first real report arrives, and forged reports can raise a level.
 - Negative: a changed list of sensitive pages does not rescore existing issues.
 - Follow-ups: the signal "starts on many pages at once with a new release" from #14 is left out (#78). It needs state across batches, and a compromised release looks the same.
 

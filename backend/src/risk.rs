@@ -9,11 +9,14 @@ use std::collections::BTreeSet;
 pub const LEVELS: &[&str] = &["high", "medium", "low"];
 pub const NEW_HOST: &str = "new-host";
 pub const OWN_HOST: &str = "own-host";
+pub const ALLOWED_HOST: &str = "allowed-host";
 
 /// One of these is enough for `high`.
 const STRONG: &[&str] = &["lookalike", "exfil-sample"];
 /// Signs of a misconfiguration: without a strong signal the level is `low`.
-const MITIGATING: &[&str] = &[OWN_HOST, "allowed-host"];
+const MITIGATING: &[&str] = &[OWN_HOST, ALLOWED_HOST];
+/// Vendors of one policy compared for lookalikes: policies come from reports and can be forged.
+const MAX_VENDORS: usize = 100;
 
 const SUSPICIOUS_TLDS: &[&str] = &[
     "xyz", "top", "icu", "click", "cfd", "sbs", "cyou", "buzz", "quest",
@@ -78,6 +81,20 @@ pub fn add(reasons: &mut Vec<String>, signal: String, scored_before: bool) {
         return;
     }
     reasons.push(signal);
+}
+
+/// Reasons of merged issues, given per scored issue, the target first. A sign of a
+/// misconfiguration stays only when all of them have it: it says nothing about the others.
+pub fn merge(issues: &[&[String]]) -> Vec<String> {
+    let mut out = vec![];
+    for reason in issues.iter().flat_map(|r| r.iter()) {
+        let n = name(reason);
+        let all = || issues.iter().all(|r| r.iter().any(|x| name(x) == n));
+        if !MITIGATING.contains(&n) || all() {
+            add(&mut out, reason.clone(), false);
+        }
+    }
+    out
 }
 
 pub fn level(reasons: &[String]) -> &'static str {
@@ -161,7 +178,7 @@ pub fn host_signals(v: &Violation, allowed_hosts: &[String]) -> Vec<String> {
         .iter()
         .any(|p| host_matches(std::slice::from_ref(p), host))
     {
-        out.push("allowed-host".into());
+        out.push(ALLOWED_HOST.into());
     }
     let Some(domain) = domain else {
         return out;
@@ -171,10 +188,12 @@ pub fn host_signals(v: &Violation, allowed_hosts: &[String]) -> Vec<String> {
         .filter_map(|h| registrable(h.strip_prefix("*.").unwrap_or(h)))
         .collect();
     if !vendors.contains(domain)
-        && let Some(d) = own
-            .iter()
-            .find(|d| imitates(domain, d, true))
-            .or_else(|| vendors.iter().find(|d| imitates(domain, d, false)))
+        && let Some(d) = own.iter().find(|d| imitates(domain, d, true)).or_else(|| {
+            vendors
+                .iter()
+                .take(MAX_VENDORS)
+                .find(|d| imitates(domain, d, false))
+        })
     {
         out.push(format!("lookalike:{d}"));
     }
@@ -218,6 +237,10 @@ fn suspicious_tld(domain: &str) -> Option<&str> {
 fn imitates(domain: &str, of: &str, own: bool) -> bool {
     let label = |d: &str| d.split('.').next().unwrap_or_default().to_owned();
     let (raw, brand) = (label(domain), label(of));
+    // Longer labels are not valid in DNS.
+    if raw.len() > 63 || brand.len() > 63 {
+        return false;
+    }
     if brand.len() < 4 || GENERIC.contains(&brand.as_str()) {
         return false;
     }
@@ -494,6 +517,21 @@ mod tests {
         assert_eq!(r, ["sensitive-page:checkout"]);
         add(&mut r, "allowed-host".into(), false);
         assert_eq!(r.len(), 2);
+    }
+
+    #[test]
+    fn merged_issues_keep_a_mitigation_only_when_all_have_it() {
+        let (a, b) = (owned(&["new-host"]), owned(&["allowed-host", "new-host"]));
+        assert_eq!(merge(&[&a, &b]), ["new-host"]);
+        assert_eq!(merge(&[&b, &a]), ["new-host"]);
+        assert_eq!(merge(&[&b, &b]), ["allowed-host", "new-host"]);
+    }
+
+    #[test]
+    fn oversized_labels_are_not_compared() {
+        let long = format!("{}.com", "a".repeat(200));
+        assert!(!imitates(&long, "example.com", true));
+        assert!(!imitates("example.com", &long, true));
     }
 
     #[test]

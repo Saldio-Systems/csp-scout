@@ -2006,6 +2006,29 @@ mod tests {
         report("connect-src", skimmer, "/checkout", "", "").await;
         assert_eq!(scalar(&db, alerts, project).await, 3);
 
+        // A forged policy in the very first report holds the level down only until a real one.
+        let forged = "https://forged.top/a.js";
+        report(
+            "script-src-elem",
+            forged,
+            "/checkout",
+            "",
+            "img-src forged.top",
+        )
+        .await;
+        assert_eq!(risk("forged.top").await.1.as_deref(), Some("low"));
+        report(
+            "script-src-elem",
+            forged,
+            "/checkout",
+            "",
+            "script-src 'self'",
+        )
+        .await;
+        let real = risk("forged.top").await;
+        assert_eq!(real.1.as_deref(), Some("high"), "{:?}", real.2);
+        assert_eq!(scalar(&db, alerts, project).await, 4);
+
         // Sensitive pages: defaults for every project, changed by admins, checked.
         let ppath = format!("/api/projects/{project}");
         let patch = async |v: Value| api(addr, "PATCH", &ppath, &cookie, v).await.status;
