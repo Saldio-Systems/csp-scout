@@ -5,6 +5,6 @@ defineProps<{ status: string }>()
 <template>
   <UBadge
     :label="STATUS[status]?.label ?? status" :color="STATUS[status]?.color ?? 'neutral'" variant="subtle" size="sm"
-    :icon="status === 'regressed' ? 'i-lucide-rotate-ccw' : undefined" class="whitespace-nowrap"
+    :icon="status === 'regressed' ? 'i-lucide-rotate-ccw' : status === 'escalating' ? 'i-lucide-trending-up' : undefined" class="whitespace-nowrap"
   />
 </template>

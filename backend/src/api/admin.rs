@@ -5,6 +5,7 @@ use super::views::check_name;
 use super::{ApiError, ApiResult, audit};
 use crate::AppState;
 use crate::auth::{Auth, Role};
+use crate::escalation::INTERVALS;
 use crate::ingest;
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -22,6 +23,8 @@ pub struct ProjectRow {
     allowed_hosts: Vec<String>,
     sensitive_paths: Vec<String>,
     privacy_level: String,
+    /// How often issues are checked for an escalation (ADR 0031).
+    escalation_interval_minutes: i32,
     created_at: DateTime<Utc>,
     archived_at: Option<DateTime<Utc>>,
 }
@@ -62,7 +65,8 @@ pub async fn get_project(
 
 async fn projects(db: &PgPool, id: Option<i64>) -> Result<Vec<ProjectRow>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT id, slug, name, allowed_hosts, sensitive_paths, privacy_level, created_at, archived_at FROM projects
+        "SELECT id, slug, name, allowed_hosts, sensitive_paths, privacy_level, escalation_interval_minutes,
+           created_at, archived_at FROM projects
          WHERE $1::bigint IS NULL OR id = $1 ORDER BY archived_at NULLS FIRST, name",
     )
     .bind(id)
@@ -117,6 +121,7 @@ pub struct NewProject {
     /// Absent: the default words of the database.
     sensitive_paths: Option<Vec<String>>,
     privacy_level: Option<String>,
+    escalation_interval_minutes: Option<i32>,
 }
 
 /// id and key
@@ -144,6 +149,15 @@ fn check_privacy(level: Option<&str>) -> ApiResult<()> {
     }
 }
 
+fn check_interval(minutes: Option<i32>) -> ApiResult<()> {
+    match minutes {
+        Some(m) if !INTERVALS.contains(&m) => Err(ApiError::bad_request(
+            "escalation_interval_minutes: 1, 3, 5, 10, 15, 30 or 60",
+        )),
+        _ => Ok(()),
+    }
+}
+
 pub async fn create_project(
     State(s): State<AppState>,
     caller: Caller,
@@ -167,6 +181,7 @@ pub async fn create_project(
     let hosts = check_hosts(&b.allowed_hosts)?;
     let paths = b.sensitive_paths.as_deref().map(check_paths).transpose()?;
     check_privacy(b.privacy_level.as_deref())?;
+    check_interval(b.escalation_interval_minutes)?;
     // One transaction: no project without a key.
     let mut tx = s.db.begin().await?;
     let id: i64 = sqlx::query_scalar(
@@ -178,13 +193,16 @@ pub async fn create_project(
     .fetch_one(&mut *tx)
     .await?;
     let project: ProjectRow = sqlx::query_as(
-        "UPDATE projects SET sensitive_paths = COALESCE($2, sensitive_paths), privacy_level = COALESCE($3, privacy_level)
+        "UPDATE projects SET sensitive_paths = COALESCE($2, sensitive_paths), privacy_level = COALESCE($3, privacy_level),
+           escalation_interval_minutes = COALESCE($4, escalation_interval_minutes)
          WHERE id = $1
-         RETURNING id, slug, name, allowed_hosts, sensitive_paths, privacy_level, created_at, archived_at",
+         RETURNING id, slug, name, allowed_hosts, sensitive_paths, privacy_level, escalation_interval_minutes,
+           created_at, archived_at",
     )
     .bind(id)
     .bind(&paths)
     .bind(&b.privacy_level)
+    .bind(b.escalation_interval_minutes)
     .fetch_one(&mut *tx)
     .await?;
     let (key_id, key) = new_key(&mut *tx, id, Some("initial")).await?;
@@ -194,7 +212,8 @@ pub async fn create_project(
         caller.actor(),
         "project.create",
         &slug,
-        json!({ "allowed_hosts": hosts, "sensitive_paths": project.sensitive_paths, "privacy_level": project.privacy_level }),
+        json!({ "allowed_hosts": hosts, "sensitive_paths": project.sensitive_paths, "privacy_level": project.privacy_level,
+                "escalation_interval_minutes": project.escalation_interval_minutes }),
     )
     .await;
     let mut out = json!(project);
@@ -228,6 +247,7 @@ pub struct ProjectUpdate {
     sensitive_paths: Option<Vec<String>>,
     archived: Option<bool>,
     privacy_level: Option<String>,
+    escalation_interval_minutes: Option<i32>,
 }
 
 pub async fn update_project(
@@ -241,11 +261,13 @@ pub async fn update_project(
     let paths = b.sensitive_paths.as_deref().map(check_paths).transpose()?;
     let name = b.name.as_deref().map(check_name).transpose()?;
     check_privacy(b.privacy_level.as_deref())?;
+    check_interval(b.escalation_interval_minutes)?;
     let n = sqlx::query(
         "UPDATE projects SET name = COALESCE($2, name), allowed_hosts = COALESCE($3, allowed_hosts),
            archived_at = CASE WHEN $4 IS NULL THEN archived_at WHEN $4 THEN COALESCE(archived_at, now()) ELSE NULL END,
            privacy_level = COALESCE($5, privacy_level),
-           sensitive_paths = COALESCE($6, sensitive_paths)
+           sensitive_paths = COALESCE($6, sensitive_paths),
+           escalation_interval_minutes = COALESCE($7, escalation_interval_minutes)
          WHERE id = $1",
     )
     .bind(id)
@@ -254,6 +276,7 @@ pub async fn update_project(
     .bind(b.archived)
     .bind(&b.privacy_level)
     .bind(&paths)
+    .bind(b.escalation_interval_minutes)
     .execute(&s.db)
     .await?
     .rows_affected();
@@ -266,7 +289,8 @@ pub async fn update_project(
         caller.actor(),
         "project.update",
         id,
-        json!({ "name": name, "allowed_hosts": hosts, "sensitive_paths": paths, "archived": b.archived, "privacy_level": b.privacy_level }),
+        json!({ "name": name, "allowed_hosts": hosts, "sensitive_paths": paths, "archived": b.archived, "privacy_level": b.privacy_level,
+                "escalation_interval_minutes": b.escalation_interval_minutes }),
     )
     .await;
     Ok(StatusCode::NO_CONTENT)

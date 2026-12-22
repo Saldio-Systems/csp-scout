@@ -240,7 +240,8 @@ pub async fn mark_regressed(
             "UPDATE issues SET status = 'regressed', regressed_at = ",
         );
         q.push_bind(at).push(
-            ", archived_at = NULL, archived_until = NULL, archived_until_count = NULL
+            ", archived_at = NULL, archived_until = NULL, archived_until_count = NULL,
+             archived_until_escalating = false
              WHERE id IN (",
         );
         let mut sep = q.separated(", ");

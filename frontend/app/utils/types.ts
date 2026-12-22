@@ -13,6 +13,7 @@ export interface FieldDef {
 
 export interface Project {
   id: number; slug: string; name: string; allowed_hosts: string[]; sensitive_paths: string[]; privacy_level: 'strict' | 'identified'
+  escalation_interval_minutes: number
   created_at: string; archived_at: string | null
 }
 export interface ApiToken {
@@ -65,7 +66,7 @@ export interface ReportDetail extends ReportRow {
   utm_source: string; utm_medium: string; utm_campaign: string
 }
 
-export type IssueStatus = 'new' | 'investigating' | 'resolved' | 'archived' | 'regressed'
+export type IssueStatus = 'new' | 'investigating' | 'resolved' | 'archived' | 'regressed' | 'escalating'
 export type ReportType = 'csp' | 'integrity' | 'coep' | 'coop' | 'permissions-policy' | 'error' | 'feedback'
 export type Level = 'fatal' | 'error' | 'warning' | 'info' | 'debug'
 export type Priority = 'high' | 'medium' | 'low'
@@ -80,6 +81,9 @@ export interface Issue {
   archived_until_count: number | null; first_release: string; last_release: string
   /** CSP: distinct visitors (daily hash); errors and feedback: distinct users (hashed user.id). */
   reporters: number
+  archived_until_escalating?: boolean
+  /** Last escalation (ADR 0031); count and limit are null once someone set a status. */
+  escalated_at?: string | null; escalated_count?: number | null; escalated_limit?: number | null
   /** null: not scored. Reasons are `signal` or `signal:value` (ADR 0029). */
   risk_level?: Risk | null; risk_reasons?: string[]
 }
@@ -107,7 +111,7 @@ export interface Integration {
   last_success_at: string | null; last_error_at: string | null; last_error: string | null; updated_at: string
 }
 
-export type AlertTrigger = 'issue.new' | 'issue.regressed' | 'issue.high_risk' | 'host.new' | 'threshold' | 'anomaly'
+export type AlertTrigger = 'issue.new' | 'issue.regressed' | 'issue.high_risk' | 'issue.escalating' | 'host.new' | 'threshold' | 'anomaly'
 export type Severity = 'info' | 'warning' | 'critical'
 export interface AlertRule {
   id: number; project_id: number; name: string; enabled: boolean; trigger: AlertTrigger

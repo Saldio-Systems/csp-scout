@@ -205,6 +205,7 @@ CSP Scout sends a message when something matters. An admin adds **integrations**
 | New issue | a violation is seen for the first time in the project |
 | Regressed issue | a resolved issue fires again |
 | High-risk issue | the risk of an issue reaches *high* for the first time; not for archived issues |
+| Escalating issue | an issue gets far more events in 60 minutes than in its previous week; at most once per issue in 24 hours |
 | New blocked host | a blocked host appears for the first time in the project |
 | Threshold | more than N reports match the filter within W minutes; one message when it starts, one when it ends |
 | Volume anomaly | an hour has far more reports than the same hour on the previous 7 days; checked once per hour |

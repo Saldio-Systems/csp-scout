@@ -61,7 +61,7 @@ describe('alert rules', () => {
     expect(ruleFields('host.new', fields)).toEqual(['blocked_host'])
     expect(ruleFields('anomaly', fields)).toEqual(['directive'])
     expect(ruleFields('threshold', fields)).toBeUndefined()
-    expect(TRIGGERS.filter(isEventTrigger)).toEqual(['issue.new', 'issue.regressed', 'issue.high_risk', 'host.new'])
+    expect(TRIGGERS.filter(isEventTrigger)).toEqual(['issue.new', 'issue.regressed', 'issue.high_risk', 'issue.escalating', 'host.new'])
     expect(triggerLabel('issue.new')).not.toContain('alerts.triggers')
   })
 })

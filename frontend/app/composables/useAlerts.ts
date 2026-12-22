@@ -1,6 +1,6 @@
 import type { AlertTrigger, Cond, FieldDef } from '~/utils/types'
 
-export const TRIGGERS: AlertTrigger[] = ['issue.new', 'issue.regressed', 'issue.high_risk', 'host.new', 'threshold', 'anomaly']
+export const TRIGGERS: AlertTrigger[] = ['issue.new', 'issue.regressed', 'issue.high_risk', 'issue.escalating', 'host.new', 'threshold', 'anomaly']
 export const isEventTrigger = (tr: AlertTrigger) => tr !== 'threshold' && tr !== 'anomaly'
 
 const ISSUE_FIELDS = ['directive', 'blocked_kind', 'blocked_host', 'document_host', 'source_file', 'report_type', 'level']

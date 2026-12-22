@@ -32,12 +32,12 @@ describe('issues page', () => {
   it('lists open issues with counts per tab', async () => {
     await open([issue(), issue({ id: 6, report_type: 'error', title: 'TypeError', culprit: 'cart.js' })])
     expect(lists()[0]).toMatchObject({
-      project: 1, status: ['new', 'investigating', 'regressed'], sort: 'last_seen', hide_noise: true, limit: 50, offset: 0, level: [],
+      project: 1, status: ['new', 'investigating', 'regressed', 'escalating'], sort: 'last_seen', hide_noise: true, limit: 50, offset: 0, level: [],
     })
     expect(text()).toContain('script-src evil.example')
     expect(text()).toContain('shop.example · app.js')
     expect(text()).toContain('cart.js')
-    // Open = new + investigating + regressed; All = every status.
+    // Open = new + investigating + regressed + escalating; All = every status.
     expect(byText('button[role=tab]', t('issues.open')).textContent).toContain('3')
     expect(byText('button[role=tab]', t('issues.all')).textContent).toContain('7')
   })

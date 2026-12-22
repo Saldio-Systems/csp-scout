@@ -43,7 +43,12 @@ export const STATUS: Record<string, { label: string; color: 'error' | 'warning' 
   resolved: { label: t('status.resolved'), color: 'success' },
   archived: { label: t('status.archived'), color: 'neutral' },
   regressed: { label: t('status.regressed'), color: 'error' },
+  escalating: { label: t('status.escalating'), color: 'error' },
 }
+
+/** Marked as escalated: for a day, or until someone sets a status (ADR 0031). */
+export const isEscalated = (i: Issue) => i.status === 'escalating'
+  || (i.escalated_count != null && !!i.escalated_at && Date.now() - Date.parse(i.escalated_at) < 86_400_000)
 
 /** Icon per issue type, in the command palette and lists. */
 export const ISSUE_ICON: Record<string, string> = {

@@ -15,10 +15,11 @@ const route = useRoute()
 const router = useRouter()
 
 const TABS = [
-  { value: 'open', label: t('issues.open'), statuses: ['new', 'investigating', 'regressed'] },
+  { value: 'open', label: t('issues.open'), statuses: ['new', 'investigating', 'regressed', 'escalating'] },
   { value: 'new', label: t('status.new'), statuses: ['new'] },
   { value: 'investigating', label: t('status.investigating'), statuses: ['investigating'] },
   { value: 'regressed', label: t('status.regressed'), statuses: ['regressed'] },
+  { value: 'escalating', label: t('status.escalating'), statuses: ['escalating'] },
   { value: 'resolved', label: t('status.resolved'), statuses: ['resolved'] },
   { value: 'archived', label: t('status.archived'), statuses: ['archived'] },
   { value: 'all', label: t('issues.all'), statuses: [] },
@@ -118,7 +119,10 @@ const columns = computed<TableColumn<Issue>[]>(() => [
       onClick: (e: Event) => e.stopPropagation(), 'onUpdate:modelValue': () => toggle(row.original.id),
     }),
   } as TableColumn<Issue>] : []),
-  { accessorKey: 'status', header: t('issues.status'), cell: ({ row }) => h(StatusBadge, { status: row.original.status }) },
+  { accessorKey: 'status', header: t('issues.status'), cell: ({ row }) => h('div', { class: 'flex flex-wrap gap-1' }, [
+    h(StatusBadge, { status: row.original.status }),
+    isEscalated(row.original) && row.original.status !== 'escalating' ? h(StatusBadge, { status: 'escalating' }) : null,
+  ]) },
   {
     id: 'title', header: t('issues.violation'),
     cell: ({ row }) => h('div', { class: 'min-w-0 max-w-[28rem]' }, [
