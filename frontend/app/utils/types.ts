@@ -161,6 +161,8 @@ export interface EventRow {
   id: number; event_id: string; received_at: string; level: Level; release: string; environment: string
   browser: string; os: string; message: string | null
 }
+/** A commit of the release an error first appeared in that changed a file of its stack trace (ADR 0033). */
+export interface SuspectCommit { sha: string; author: string; message: string; committed_at: string; files: string[] }
 export interface TagCount { key: string; total: number; values: { value: string; count: number }[] }
 
 /** A stored Sentry log (privacy level applied at ingest; attribute values are text). */

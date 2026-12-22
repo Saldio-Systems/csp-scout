@@ -90,6 +90,10 @@ _Avoid_: alert rule (sends messages), assignment rule
 Whom an ownership rule names. Always stands for a user; a name in a CODEOWNERS file without a user assigns nobody.
 _Avoid_: assignee (whom an issue is assigned to), team
 
+**Suspect commit**:
+A commit that was new in the release an error first appeared in and changed a file of its stack trace. A hint for people, not a proven cause.
+_Avoid_: guilty commit, culprit (where in the code an error happened), blame
+
 ## Projects and access
 
 **Archived project**:

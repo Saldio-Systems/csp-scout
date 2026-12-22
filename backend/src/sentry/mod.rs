@@ -12,6 +12,7 @@ pub mod feedback;
 pub mod grouping;
 pub mod logs;
 pub mod pipeline;
+pub mod releases;
 pub mod sessions;
 pub mod spans;
 pub mod symbolicate;

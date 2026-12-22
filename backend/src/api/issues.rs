@@ -329,6 +329,13 @@ pub async fn detail(
     .bind(id)
     .fetch_optional(&s.db)
     .await?;
+    let suspects = match &latest_event {
+        Some(e) if issue.report_type == "error" => {
+            crate::sentry::releases::suspects(&s.db, issue.project_id, &issue.first_release, e)
+                .await?
+        }
+        _ => vec![],
+    };
     // Feedback: the issue of the error it was sent about, when that event is still kept.
     let associated: Option<i64> = match latest_event
         .as_ref()
@@ -416,7 +423,7 @@ pub async fn detail(
         "history": history.into_iter().map(|(t, n)| json!({ "t": t, "count": n })).collect::<Vec<_>>(),
         "pages": pairs(pages), "browsers": pairs(browsers), "envs": pairs(envs), "releases": pairs(releases),
         "samples": samples, "comments": comments, "latest_event": latest_event, "tags": tags,
-        "associated_issue_id": associated,
+        "associated_issue_id": associated, "suspect_commits": suspects,
     })))
 }
 

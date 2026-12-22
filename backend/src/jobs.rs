@@ -21,6 +21,8 @@ const DELIVERY_RETENTION_DAYS: i64 = 30;
 const EVENT_RETENTION_DAYS: i64 = 90;
 /// Source maps no event has used for this long (ADR 0012).
 const ARTIFACT_RETENTION_DAYS: i64 = 90;
+/// Commits of a release (ADR 0033), counted from their upload: as long as the events they explain.
+const COMMIT_RETENTION_DAYS: i64 = 90;
 /// Session rollups: 13 months (ADR 0017), so a year can be compared with the one before.
 const SESSION_RETENTION_DAYS: i64 = 396;
 /// Chunks of an upload that was never assembled, and blobs whose row is gone, after this.
@@ -116,6 +118,11 @@ pub async fn retention(db: &PgPool, blobs: &Blobs) -> Result<(), sqlx::Error> {
             .execute(&mut *conn)
             .await?
             .rows_affected();
+        let commits = sqlx::query("DELETE FROM release_commits WHERE created_at < $1")
+            .bind(now - TimeDelta::days(COMMIT_RETENTION_DAYS))
+            .execute(&mut *conn)
+            .await?
+            .rows_affected();
         let artifacts = artifacts(&mut conn, blobs, now).await?;
         if raw
             + policies
@@ -127,6 +134,7 @@ pub async fn retention(db: &PgPool, blobs: &Blobs) -> Result<(), sqlx::Error> {
             + session_rollups
             + sessions
             + deliveries
+            + commits
             + artifacts
             > 0
         {
@@ -137,6 +145,7 @@ pub async fn retention(db: &PgPool, blobs: &Blobs) -> Result<(), sqlx::Error> {
                 logs,
                 spans,
                 session_rollups,
+                commits,
                 artifacts,
                 minute,
                 hour,

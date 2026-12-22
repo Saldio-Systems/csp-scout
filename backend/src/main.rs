@@ -194,6 +194,8 @@ fn app(state: AppState) -> Router {
         .merge(sentry::routes())
         // sentry-cli source-map uploads (ADR 0014): Bearer token, own body limit.
         .merge(sentry::upload::routes())
+        // sentry-cli release commits (ADR 0033): the same tokens, scope `releases:write`.
+        .merge(sentry::releases::routes())
         // Not routed by Envoy: only reachable inside the container network (Prometheus).
         .route("/metrics", get(metrics))
         .layer(middleware::from_fn(request_log))
@@ -3981,6 +3983,259 @@ mod tests {
             .execute(&pool)
             .await;
         assert!(ok.is_ok(), "{ok:?}");
+    }
+
+    /// Suspect commits (#31, ADR 0033): requests as sentry-cli 2 and 4 send them, the scopes of a
+    /// token, what is stored, and which commits an error issue names.
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL and Valkey"]
+    async fn suspect_commits_end_to_end() {
+        let (db, valkey) = deps().await;
+        let (project, _) = new_project(&db).await;
+        let (other, _) = new_project(&db).await;
+        let st = state(db.clone(), valkey).0;
+        let blobs = st.blobs.clone();
+        let addr = spawn(st).await;
+        let (analyst, pw) = new_user(&db, "analyst", false).await;
+        let cookie = login(addr, &analyst, &pw).await.cookie();
+        let slug = async |id: i64| -> String {
+            sqlx::query_scalar("SELECT slug FROM projects WHERE id = $1")
+                .bind(id)
+                .fetch_one(&db)
+                .await
+                .unwrap()
+        };
+        let (slug, other_slug) = (slug(project).await, slug(other).await);
+
+        // --- scopes: old clients get uploads only, and each scope opens its own endpoints
+        let token = async |scopes: Value| {
+            let mut b = json!({ "name": "ci", "projects": [project] });
+            if !scopes.is_null() {
+                b["scopes"] = scopes;
+            }
+            api(addr, "POST", "/api/tokens", &cookie, b).await
+        };
+        assert_eq!(token(json!([])).await.status, 400);
+        assert_eq!(token(json!(["config:write"])).await.status, 400);
+        let secret = |r: Resp| r.json()["token"].as_str().unwrap().to_owned();
+        let uploads = secret(token(Value::Null).await);
+        let releases = secret(token(json!(["releases:write"])).await);
+        let list = api(addr, "GET", "/api/tokens", &cookie, Value::Null).await;
+        let scopes: Vec<Value> = list
+            .json()
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t["projects"] == json!([project]))
+            .map(|t| t["scopes"].clone())
+            .collect();
+        assert_eq!(
+            scopes,
+            [json!(["releases:write"]), json!(["uploads:write"])]
+        );
+
+        let org = "/api/0/organizations/default";
+        let own = format!("/api/0/projects/default/{slug}/releases/");
+        let foreign = format!("/api/0/projects/default/{other_slug}/releases/");
+        let v1 = format!("{org}/releases/shop%401.0%2Fx/");
+        let call = async |method: &str, path: &str, token: &str, body: Value| {
+            let bearer = format!("Bearer {token}");
+            let headers = [
+                ("Authorization", bearer.as_str()),
+                ("Content-Type", "application/json"),
+            ];
+            let body = if body.is_null() {
+                String::new()
+            } else {
+                body.to_string()
+            };
+            send(addr, method, path, &headers, body.as_bytes()).await
+        };
+        let new = json!({ "version": "shop@1.0/x", "projects": [slug] });
+        for (method, path, body) in [
+            ("GET", format!("{org}/repos/?cursor="), Value::Null),
+            ("POST", format!("{org}/releases/"), new.clone()),
+            ("POST", own.clone(), new.clone()),
+            ("PUT", v1.clone(), json!({ "commits": [] })),
+            ("GET", v1.clone(), Value::Null),
+            (
+                "PUT",
+                format!("{own}1.0/"),
+                json!({ "dateReleased": "2026-12-22T13:55:23Z" }),
+            ),
+            ("GET", format!("{v1}previous-with-commits/"), Value::Null),
+        ] {
+            let status = async |token| call(method, &path, token, body.clone()).await.status;
+            assert!(
+                matches!(status(&releases).await, 200 | 201),
+                "{method} {path}"
+            );
+            assert_eq!(status(&uploads).await, 403, "no scope: {method} {path}");
+            let r = send(addr, method, &path, &[("Cookie", &cookie)], b"").await;
+            assert_eq!(r.status, 401, "a session is no token: {method} {path}");
+        }
+        let chunks = format!("{org}/chunk-upload/");
+        assert_eq!(
+            call("GET", &chunks, &uploads, Value::Null).await.status,
+            200
+        );
+        assert_eq!(
+            call("GET", &chunks, &releases, Value::Null).await.status,
+            403
+        );
+        let to_other = json!({ "version": "1", "projects": [other_slug] });
+        let r = call("POST", &format!("{org}/releases/"), &releases, to_other).await;
+        assert_eq!(r.status, 403);
+        let r = call(
+            "PUT",
+            &format!("{foreign}1/"),
+            &releases,
+            json!({ "commits": [] }),
+        )
+        .await;
+        assert_eq!(r.status, 403, "another project");
+
+        // --- commits of two releases; the second sends the older ones again
+        let commit = |sha: &str, day: u32, file: &str| {
+            json!({ "id": sha.repeat(40), "message": format!("Change {sha}\n\nbody"),
+                    "author_name": "Anna Test", "author_email": "anna@example.invalid",
+                    "timestamp": format!("2026-12-{day:02}T14:54:28+01:00"),
+                    "patch_set": [{ "path": file, "type": "M" }, { "path": "README.md", "type": "M" }] })
+        };
+        let previous = async |version: &str| {
+            let path = format!("{org}/releases/{version}/previous-with-commits/");
+            call("GET", &path, &releases, Value::Null).await.json()
+        };
+        assert_eq!(previous("shop%401.0%2Fx").await, json!({}));
+        let first = json!({ "commits": [commit("b", 2, "shop/src/cart.js"), commit("a", 1, "shop/src/cart.js")] });
+        let r = call("PUT", &v1, &releases, first.clone()).await;
+        assert_eq!(
+            (r.status, &r.json()["commitCount"]),
+            (200, &json!(2)),
+            "{}",
+            r.body
+        );
+        assert_eq!(previous("2.0").await["lastCommit"]["id"], "b".repeat(40));
+        let second = json!({ "commits": [
+            commit("d", 4, "shop/src/cart.js"), commit("c", 3, "shop/src/other.js"),
+            commit("b", 2, "shop/src/cart.js"), commit("a", 1, "shop/src/cart.js"),
+        ] });
+        let v2 = format!("{org}/releases/2.0/");
+        for _ in 0..2 {
+            assert_eq!(
+                call("PUT", &v2, &releases, second.clone()).await.status,
+                200
+            );
+        }
+        assert_eq!(
+            previous("shop%401.0%2Fx").await,
+            json!({}),
+            "a repeated build does not start at a later release"
+        );
+        let bad = json!({ "commits": [{ "id": "not a hash" }] });
+        assert_eq!(call("PUT", &v2, &releases, bad).await.status, 400);
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT to_jsonb(c)::text FROM release_commits c WHERE project_id = ANY($1)",
+        )
+        .bind(vec![project, other])
+        .fetch_all(&db)
+        .await
+        .unwrap();
+        assert_eq!(rows.len(), 6);
+        for row in &rows {
+            assert!(
+                row.contains("Anna Test") && row.contains(&format!("\"project_id\": {project}"))
+            );
+            assert!(
+                !row.contains("example.invalid") && !row.contains("body"),
+                "{row}"
+            );
+        }
+
+        // --- the issue page
+        let suspects = async |ty: &str, release: &str, file: &str, in_app: bool| -> Value {
+            let id: i64 = sqlx::query_scalar(
+                "INSERT INTO issues (project_id, fingerprint, report_type, first_seen, last_seen, first_release)
+                 VALUES ($1, $2, $3, now(), now(), $4) RETURNING id",
+            )
+            .bind(project)
+            .bind(ingest::random_token(16).into_bytes())
+            .bind(ty)
+            .bind(release)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO events (project_id, issue_id, event_id, received_at, occurred_at, level, data)
+                 VALUES ($1, $2, 'e', now(), now(), 'error', $3)",
+            )
+            .bind(project)
+            .bind(id)
+            .bind(json!({ "exception": { "values": [{ "stacktrace": {
+                "frames": [{ "filename": file, "in_app": in_app }] } }] } }))
+            .execute(&db)
+            .await
+            .unwrap();
+            let r = api(
+                addr,
+                "GET",
+                &format!("/api/issues/{id}"),
+                &cookie,
+                Value::Null,
+            )
+            .await;
+            assert_eq!(r.status, 200, "{}", r.body);
+            r.json()["suspect_commits"].clone()
+        };
+        assert_eq!(
+            suspects("error", "2.0", "src/cart.js", true).await,
+            json!([{ "sha": "d".repeat(40), "author": "Anna Test", "message": "Change d",
+                     "committed_at": "2026-12-04T13:54:28Z", "files": ["shop/src/cart.js"] }]),
+            "a and b were in the release before"
+        );
+        let both = suspects("error", "shop@1.0/x", "src/cart.js", true).await;
+        let shas: Vec<&str> = both
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["sha"].as_str().unwrap())
+            .collect();
+        assert_eq!(shas, ["b".repeat(40), "a".repeat(40)], "newest first");
+        for (ty, release, file, in_app) in [
+            ("error", "2.0", "src/cart.js", false),
+            ("error", "2.0", "assets/index-B3x.js", true),
+            ("error", "", "src/cart.js", true),
+            ("error", "9.9", "src/cart.js", true),
+            ("feedback", "2.0", "src/cart.js", true),
+        ] {
+            assert_eq!(
+                suspects(ty, release, file, in_app).await,
+                json!([]),
+                "{ty} {release} {file}"
+            );
+        }
+
+        // --- retention
+        sqlx::query("UPDATE release_commits SET created_at = now() - interval '91 days' WHERE project_id = $1 AND release <> '2.0'")
+            .bind(project)
+            .execute(&db)
+            .await
+            .unwrap();
+        let sql = "SELECT count(*) FROM release_commits WHERE project_id = $1";
+        // Another test may hold the lock of the retention run.
+        for _ in 0..50 {
+            jobs::retention(&db, &blobs).await.unwrap();
+            if scalar(&db, sql, project).await == 4 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(scalar(&db, sql, project).await, 4);
+        sqlx::query("DELETE FROM projects WHERE id = ANY($1)")
+            .bind(vec![project, other])
+            .execute(&db)
+            .await
+            .unwrap();
     }
 
     /// Logs (#19): the captured `Sentry.logger.*` and `consoleLoggingIntegration` envelopes go
