@@ -337,17 +337,23 @@ fn clean_urls(name: &str, strip_query: bool) -> String {
                 .map_or(0, |(i, c)| i + c.len_utf8());
             let (prefix, url) = tok.split_at(start);
             // A query or fragment before the URL (`/cb?token=…&next=https://…`) takes the rest along.
-            if plain(prefix) < prefix.len() {
-                return prefix[..plain(prefix)].to_owned();
+            if let Some(cut) = prefix.find(|c| c == '#' || (strip_query && c == '?')) {
+                return prefix[..cut].to_owned();
             }
-            // Nothing up to the last `@`: a password may hold `/`, `?` or `#`, and no `user:pass@`
-            // is left anywhere, nor in a URL inside this one. An `@` in a path costs that detail.
-            let (scheme, rest) = url.split_at(sep - start + 3);
-            let url = format!("{scheme}{}", &rest[rest.rfind('@').map_or(0, |a| a + 1)..]);
-            let clean = clean_url(&url, strip_query).map_or_else(
-                || url[..url.find(['?', '#']).unwrap_or(url.len())].to_owned(),
-                |u| u.full,
-            );
+            // An `@` left after parsing, or a URL that does not parse, is ambiguous: a password may
+            // hold `/`, `?` or `#`, a query may hold `a@b&token=…`. Then only the scheme and the
+            // host after the last `@` stay.
+            let clean = clean_url(url, strip_query)
+                .map(|u| u.full)
+                .filter(|u| !u.contains('@'))
+                .unwrap_or_else(|| {
+                    let (scheme, rest) = url.split_at(sep - start + 3);
+                    let host = &rest[rest.rfind('@').map_or(0, |a| a + 1)..];
+                    let end = host
+                        .find(|c: char| !(c.is_ascii_alphanumeric() || ".-_:[]".contains(c)))
+                        .unwrap_or(host.len());
+                    format!("{scheme}{}", &host[..end])
+                });
             truncate(&format!("{prefix}{clean}"), MAX_URL)
         })
         .collect::<Vec<_>>()
@@ -897,19 +903,19 @@ mod tests {
             "GET ftp://files.example.com/a"
         );
         for (raw, want) in [
-            ("GET https://bob:pw@[bad/a?k=s3cret#x", "GET https://[bad/a"),
-            // A password with `/`, `?` or `#` makes the URL unparseable.
+            ("GET https://bob:pw@[bad/a?k=s3cret#x", "GET https://[bad"),
+            // A password with `/`, `?` or `#` makes the URL unparseable: only scheme and host stay.
             (
                 "GET https://bob:s3/cret@h.example/a",
-                "GET https://h.example/a",
+                "GET https://h.example",
             ),
             (
                 "GET https://bob:s3?cret@h.example/a",
-                "GET https://h.example/a",
+                "GET https://h.example",
             ),
             (
                 "GET https://bob:s3#cret@h.example/a",
-                "GET https://h.example/a",
+                "GET https://h.example",
             ),
             // A URL inside a word, or after a tab or newline.
             (
@@ -939,17 +945,48 @@ mod tests {
                 "GET /cb#access_token=s3cret&u=https://h.example/",
                 "GET /cb",
             ),
-            // A URL inside a parseable one, and an `@` that looks like part of the path.
+            (
+                "GET h.example/cb#access_token=s3cret&u=https://h/",
+                "GET h.example/cb",
+            ),
+            ("GET (/cb#access_token=s3cret&u=https://h/", "GET (/cb"),
+            // A URL inside the query, and an `@` in what parses as a path.
             (
                 "GET https://h.example/?next=https://bob:s3cret@x.example/#t",
-                "GET https://x.example/",
+                "GET https://h.example/",
             ),
             (
                 "GET https://bob/s3cret@h.example/a",
-                "GET https://h.example/a",
+                "GET https://h.example",
+            ),
+            // An `@` in a query or fragment.
+            (
+                "GET https://h.example/cb?email=a@b.example&token=s3cret",
+                "GET https://h.example/cb",
+            ),
+            (
+                "GET https://h.example/#email=a@b.example&access_token=s3cret",
+                "GET https://h.example/",
             ),
         ] {
             assert_eq!(name("http.client", raw), want, "{raw}");
+        }
+        // With query strings kept, an `@` in the query still leaves only the host.
+        for (raw, want) in [
+            (
+                "https://h.example/cb?email=a@b.example&token=s3cret",
+                "https://b.example",
+            ),
+            (
+                "https://h.example/#email=a@b.example&access_token=s3cret",
+                "https://h.example/",
+            ),
+            (
+                "https://h.example/cb?page=2#x",
+                "https://h.example/cb?page=2",
+            ),
+        ] {
+            assert_eq!(clean_urls(raw, false), want, "{raw}");
         }
         assert_eq!(
             name("ui.interaction.click", "body > button#slow"),
