@@ -177,6 +177,7 @@ const lists = computed(() => d.value ? [
         </template>
         <template #right>
           <template v-if="i">
+            <RiskBadge :level="i.risk_level" />
             <StatusBadge :status="i.status" />
             <template v-if="can('analyst')">
               <USelect :model-value="i.priority" :items="priorityItems" size="sm" class="w-28" icon="i-lucide-flag" :aria-label="t('issue.priority')" @update:model-value="(v: any) => change({ priority: v }, `${t('issue.priority')}: ${PRIORITY[v]}`)" />
@@ -205,6 +206,14 @@ const lists = computed(() => d.value ? [
           <div class="rounded-lg border border-default p-4"><p class="text-sm text-muted">{{ t('issues.firstSeen') }}</p><p class="mt-1 font-medium">{{ dateTime(i!.first_seen) }}</p></div>
           <div class="rounded-lg border border-default p-4"><p class="text-sm text-muted">{{ t('issues.lastSeen') }}</p><p class="mt-1 font-medium">{{ ago(i!.last_seen) }}</p></div>
         </div>
+
+        <section v-if="i!.risk_level" class="rounded-lg border border-default p-4 text-sm">
+          <div class="flex items-center gap-2"><h2 class="text-muted">{{ t('issues.risk') }}</h2><RiskBadge :level="i!.risk_level" /></div>
+          <ul v-if="i!.risk_reasons?.length" class="mt-2 list-disc space-y-1 pl-5">
+            <li v-for="r in i!.risk_reasons" :key="r">{{ riskReason(r) }}</li>
+          </ul>
+          <p v-else class="mt-2 text-muted">{{ t('risk.noReasons') }}</p>
+        </section>
 
         <section v-if="isError" class="rounded-lg border border-default p-4">
           <dl class="grid gap-x-6 gap-y-2 text-sm sm:grid-cols-[9rem_1fr]">

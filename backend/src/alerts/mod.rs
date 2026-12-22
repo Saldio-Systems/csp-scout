@@ -22,6 +22,7 @@ pub const MAX_PARTS: usize = 50;
 pub const TRIGGERS: &[&str] = &[
     "issue.new",
     "issue.regressed",
+    "issue.high_risk",
     "host.new",
     "threshold",
     "anomaly",
@@ -171,7 +172,7 @@ pub fn new_signing_secret() -> String {
 /// the webhook body is this object plus `"version": 1`.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct Message {
-    /// issue.new, issue.regressed, host.new, threshold, anomaly, test or throttled.
+    /// issue.new, issue.regressed, issue.high_risk, host.new, threshold, anomaly, test or throttled.
     pub trigger: String,
     /// event, firing, resolved, throttled or test.
     pub state: String,
@@ -280,6 +281,7 @@ pub fn event_message(ctx: &Ctx, trigger: &str, mut items: Vec<Item>) -> Message 
     let (one, many) = match trigger {
         "issue.new" => ("New issue", "new issues"),
         "issue.regressed" => ("Regressed issue", "regressed issues"),
+        "issue.high_risk" => ("High-risk issue", "high-risk issues"),
         _ => ("New blocked host", "new blocked hosts"),
     };
     let title = match items.as_slice() {

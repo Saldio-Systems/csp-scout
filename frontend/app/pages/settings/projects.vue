@@ -39,6 +39,7 @@ async function create() {
   }
 }
 const saveHosts = (p: Project, hosts: string[]) => run(() => api(`/api/projects/${p.id}`, { method: 'PATCH', body: { allowed_hosts: hosts } }), t('projects.hostsSaved'))
+const savePaths = (p: Project, paths: string[]) => run(() => api(`/api/projects/${p.id}`, { method: 'PATCH', body: { sensitive_paths: paths } }), t('projects.pathsSaved'))
 const savePrivacy = (p: Project, privacy_level: string) => run(() => api(`/api/projects/${p.id}`, { method: 'PATCH', body: { privacy_level } }), t('projects.privacySaved'))
 const privacyLevels = computed(() => [
   { label: t('projects.privacyStrict'), value: 'strict' },
@@ -90,6 +91,13 @@ const slugFromName = () => { if (!form.slug) form.slug = form.name.toLowerCase()
         <UInputTags
           :model-value="p.allowed_hosts" :disabled="!can('admin')" placeholder="shop.example.com" class="w-full"
           @update:model-value="(v: string[]) => saveHosts(p, v)"
+        />
+      </UFormField>
+
+      <UFormField :label="t('projects.sensitivePaths')" :help="t('projects.sensitivePathsHelp')">
+        <UInputTags
+          :model-value="p.sensitive_paths" :disabled="!can('admin')" placeholder="checkout" class="w-full"
+          @update:model-value="(v: string[]) => savePaths(p, v)"
         />
       </UFormField>
 
