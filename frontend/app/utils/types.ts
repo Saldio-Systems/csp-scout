@@ -19,6 +19,14 @@ export interface ApiToken {
   id: number; name: string; projects: number[]; scopes: string[]; created_by: string | null
   created_at: string; last_used_at: string | null; revoked_at: string | null
 }
+export interface ServiceAccountToken {
+  id: number; name: string; scopes: string[]; created_by: string | null; created_at: string
+  expires_at: string | null; last_used_at: string | null; revoked_at: string | null
+}
+export interface ServiceAccount {
+  id: number; name: string; description: string; created_by: string | null; created_at: string; disabled_at: string | null
+  tokens: ServiceAccountToken[]
+}
 export interface IngestKey {
   id: number; project_id: number; key: string; label: string | null; created_at: string; revoked_at: string | null
 }
