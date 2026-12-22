@@ -1,6 +1,6 @@
 <script setup lang="ts">
 definePageMeta({ admin: true })
-interface Settings { retention_raw_days: number; retention_hourly_days: number; retention_logs_days: number; noise_hosts: string[] }
+interface Settings { retention_raw_days: number; retention_hourly_days: number; retention_logs_days: number; retention_spans_days: number; noise_hosts: string[] }
 interface Env { keep_query_strings: boolean; rate_limit_ip: number; rate_limit_key: number }
 const toast = useToast()
 const settings = ref<Settings>()
@@ -43,6 +43,9 @@ async function save() {
         </UFormField>
         <UFormField :label="t('general.logs')" :help="t('general.logsHelp')">
           <UInputNumber v-model="settings.retention_logs_days" :min="1" :max="365" class="w-full" />
+        </UFormField>
+        <UFormField :label="t('general.spans')" :help="t('general.spansHelp')">
+          <UInputNumber v-model="settings.retention_spans_days" :min="1" :max="365" class="w-full" />
         </UFormField>
       </div>
       <p class="mt-3 text-xs text-muted">{{ t('general.minuteNote') }}</p>

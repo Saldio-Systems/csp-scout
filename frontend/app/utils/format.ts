@@ -80,3 +80,28 @@ export const PRIORITY: Record<string, string> = {
 }
 
 export const PALETTE = ['#6366f1', '#f59e0b', '#10b981', '#f43f5e', '#0ea5e9', '#a855f7', '#84cc16', '#71717a']
+
+/** A span duration: ms below a second, else seconds. */
+export function duration(ms: number | null | undefined) {
+  if (ms == null) return '–'
+  if (ms < 1000) return `${ms.toLocaleString(intl, { maximumFractionDigits: ms < 10 ? 2 : 1 })} ms`
+  return `${(ms / 1000).toLocaleString(intl, { maximumFractionDigits: 2 })} s`
+}
+
+/** Web Vitals in display order, with Google's "good" and "poor" limits (web.dev/articles/vitals). */
+export const VITALS = {
+  lcp: { label: 'LCP', good: 2500, poor: 4000 },
+  inp: { label: 'INP', good: 200, poor: 500 },
+  cls: { label: 'CLS', good: 0.1, poor: 0.25 },
+  fcp: { label: 'FCP', good: 1800, poor: 3000 },
+  ttfb: { label: 'TTFB', good: 800, poor: 1800 },
+} as const
+
+/** CLS is a score, the others are milliseconds. */
+export const vitalText = (v: keyof typeof VITALS, x: number | null | undefined) =>
+  x == null ? '–' : v === 'cls' ? x.toLocaleString(intl, { maximumFractionDigits: 3 }) : duration(x)
+
+export function vitalTone(v: keyof typeof VITALS, x: number | null | undefined) {
+  if (x == null) return 'text-muted'
+  return x <= VITALS[v].good ? 'text-success' : x <= VITALS[v].poor ? 'text-warning' : 'text-error'
+}

@@ -216,8 +216,9 @@ const lists = computed(() => d.value ? [
         </section>
         <template v-if="isError">
           <Panel :title="picked ? t('issue.eventAt', { at: dateTime(picked.received_at) }) : t('issue.latestEvent')" :empty="!ev">
-            <template v-if="picked" #actions>
-              <UButton :label="t('issue.latestEvent')" icon="i-lucide-arrow-up-to-line" size="xs" color="neutral" variant="ghost" @click="picked = null" />
+            <template v-if="picked || traceId" #actions>
+              <UButton v-if="traceId" :label="t('trace.open')" icon="i-lucide-waypoints" size="xs" color="neutral" variant="ghost" :to="link(`/traces/${traceId}`)" />
+              <UButton v-if="picked" :label="t('issue.latestEvent')" icon="i-lucide-arrow-up-to-line" size="xs" color="neutral" variant="ghost" @click="picked = null" />
             </template>
             <ExceptionChain v-if="ev" :event="ev" />
           </Panel>
