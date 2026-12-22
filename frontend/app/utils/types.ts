@@ -152,6 +152,24 @@ export interface LogHistogram {
   step: number; buckets: string[]; series: { name: LogLevel; data: number[] }[]; total: number[]; source: 'rollups' | 'logs'
 }
 
+/** One span of a trace (#21). Times are the span's own; `duration_ms` may be 0. */
+export interface TraceSpan {
+  span_id: string; parent_span_id: string | null; segment_id: string | null; is_segment: boolean
+  op: string; name: string; description: string; status: string; start_at: string; duration_ms: number
+  release: string; environment: string; measurements: Partial<Record<Vital, number>> | null
+  attributes: Record<string, string>
+}
+export interface TraceError { event_id: number; issue_id: number; title: string; culprit: string; level: string; occurred_at: string }
+export interface TraceResponse { spans: TraceSpan[]; errors: TraceError[]; logs: number; truncated: boolean }
+
+/** A group of the span explorer; `description` is null when grouped by op. */
+export interface SpanGroup { op: string; description: string | null; count: number; avg_ms: number; p75_ms: number; p95_ms: number; total_ms: number }
+export interface SpanSample { trace_id: string; span_id: string; op: string; name: string; status: string; start_at: string; duration_ms: number; release: string }
+
+export type Vital = 'lcp' | 'inp' | 'cls' | 'fcp' | 'ttfb'
+export type VitalStats = Partial<Record<Vital, { p75: number; count: number }>>
+export interface VitalsResponse { items: { page: string; release: string; vitals: VitalStats }[]; totals: VitalStats }
+
 /** Release health of one release in a range (#20). Rates are 0–1; null when there is nothing to divide by. */
 export interface ReleaseHealth {
   release: string; first_seen: string | null; last_seen: string | null; sessions: number; crashes: number; abnormal: number

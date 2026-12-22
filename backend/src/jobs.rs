@@ -91,6 +91,13 @@ pub async fn retention(db: &PgPool, blobs: &Blobs) -> Result<(), sqlx::Error> {
         let logs_before = now - TimeDelta::days(settings.retention_logs_days);
         let logs = delete_batched(&mut conn, "logs", "received_at", logs_before).await?
             + delete_batched(&mut conn, "log_rollup_minute", "bucket", logs_before).await?;
+        let spans = delete_batched(
+            &mut conn,
+            "spans",
+            "received_at",
+            now - TimeDelta::days(settings.retention_spans_days),
+        )
+        .await?;
         let session_rollups = delete_batched(
             &mut conn,
             "session_rollup_hour",
@@ -116,6 +123,7 @@ pub async fn retention(db: &PgPool, blobs: &Blobs) -> Result<(), sqlx::Error> {
             + hour
             + events
             + logs
+            + spans
             + session_rollups
             + sessions
             + deliveries
@@ -127,6 +135,7 @@ pub async fn retention(db: &PgPool, blobs: &Blobs) -> Result<(), sqlx::Error> {
                 policies,
                 events,
                 logs,
+                spans,
                 session_rollups,
                 artifacts,
                 minute,
@@ -269,7 +278,7 @@ async fn delete_batched(
 ) -> Result<u64, sqlx::Error> {
     let mut total = 0;
     loop {
-        let by_id = matches!(table, "reports" | "events" | "logs");
+        let by_id = matches!(table, "reports" | "events" | "logs" | "spans");
         let n = if by_id {
             let sql = format!(
                 "DELETE FROM {table} WHERE id IN (SELECT id FROM {table} WHERE {time} < $1 LIMIT {BATCH})"

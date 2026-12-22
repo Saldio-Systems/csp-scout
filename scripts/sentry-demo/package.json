@@ -7,10 +7,13 @@
     "upload": "sentry-cli sourcemaps upload dist",
     "preview": "vite preview --port 5180",
     "capture-logs": "node capture-logs.mjs",
-    "capture-health": "node capture-health.mjs"
+    "capture-health": "node capture-health.mjs",
+    "capture-tracing-node": "node capture-tracing-node.mjs",
+    "capture-tracing-browser": "node capture-tracing-browser.mjs"
   },
   "devDependencies": {
     "@sentry/cli": "^4.8.0",
+    "@sentry/node": "^11.28.0",
     "vite": "^8.4.3"
   },
   "dependencies": {

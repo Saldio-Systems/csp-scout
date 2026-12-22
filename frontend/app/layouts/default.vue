@@ -48,6 +48,8 @@ const nav = computed<NavigationMenuItem[]>(() => [
   { label: t('nav.explorer'), icon: 'i-lucide-list-filter', to: link('/explorer') },
   { label: t('nav.issues'), icon: 'i-lucide-shield-alert', to: link('/issues') },
   { label: t('nav.logs'), icon: 'i-lucide-logs', to: link('/logs') },
+  { label: t('nav.spans'), icon: 'i-lucide-waypoints', to: link('/spans'), active: ['/spans', '/traces'].some((p) => useRoute().path.startsWith(p)) },
+  { label: t('nav.webVitals'), icon: 'i-lucide-gauge', to: link('/web-vitals') },
   { label: t('nav.releases'), icon: 'i-lucide-package', to: link('/releases') },
   { label: t('nav.policies'), icon: 'i-lucide-shield-check', to: link('/policies') },
   { label: t('nav.campaigns'), icon: 'i-lucide-megaphone', to: link('/campaigns') },

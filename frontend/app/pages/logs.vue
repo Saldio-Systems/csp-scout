@@ -6,6 +6,7 @@ useHead({ title: `${t('nav.logs')} · CSPScout` })
 const route = useRoute()
 const toast = useToast()
 const { state, window, tick, live, setRange } = useScope()
+const link = useScopedLink()
 
 // The logs page keeps its own filter: CSP fields do not exist on logs. `?trace=` comes from an error.
 const conds = ref<Cond[]>(typeof route.query.trace === 'string' ? [{ field: 'trace_id', op: 'eq', value: route.query.trace }] : [])
@@ -193,6 +194,7 @@ async function exportAs(format: 'csv' | 'jsonl') {
                     <dd class="flex items-center gap-1">
                       <span class="mono">{{ l.trace_id }}</span>
                       <UButton icon="i-lucide-filter" size="xs" color="neutral" variant="ghost" :aria-label="t('logs.filterBy', { field: t('field.trace_id'), value: l.trace_id })" @click="addCond({ field: 'trace_id', op: 'eq', value: l.trace_id })" />
+                      <UButton :label="t('trace.open')" icon="i-lucide-waypoints" size="xs" color="neutral" variant="ghost" :to="link(`/traces/${l.trace_id}`)" />
                     </dd>
                   </template>
                   <template v-for="(v, k) in l.attributes" :key="k">

@@ -2,9 +2,9 @@
 //!
 //! Auth, decompression, CORS, rate limits and responses as the SDKs expect them.
 //! Error events go through `pipeline` (#18), logs through `logs` (#19), sessions through
-//! `sessions` and user feedback through `feedback` (#20), CSP reports sent to `/security/` through
-//! the normal CSP pipeline; other envelope items are counted and dropped until their phase stores
-//! them (spans: #21, …).
+//! `sessions` and user feedback through `feedback` (#20), transactions and spans through `spans`
+//! (#21), CSP reports sent to `/security/` through the normal CSP pipeline; other envelope items
+//! are counted and dropped until their phase stores them (replays: #22, …).
 
 pub mod envelope;
 pub mod event;
@@ -13,6 +13,7 @@ pub mod grouping;
 pub mod logs;
 pub mod pipeline;
 pub mod sessions;
+pub mod spans;
 pub mod symbolicate;
 pub mod upload;
 
@@ -348,6 +349,8 @@ pub async fn envelope(
     for (ty, cat, queue) in [
         ("event", "error", &s.errors),
         ("log", "log_item", &s.logs),
+        ("transaction", "transaction", &s.spans),
+        ("span", "span", &s.spans),
         ("session", "session", &s.sessions),
         ("sessions", "session", &s.sessions),
         ("user_report", "feedback", &s.feedback),
@@ -398,13 +401,16 @@ pub async fn store(
     let mut limited = limited(&s, &reporter, &key, &BTreeMap::from([(cat, 1)])).await;
     if !limited.is_empty() {
         s.ingest.stats.rejected_rate.fetch_add(1, Relaxed);
-    } else if cat == "error" && !enqueue(&s.errors, &project, [&body[..]].into_iter()) {
-        limited.push("error");
+    } else {
+        let queue = if cat == "error" { &s.errors } else { &s.spans };
+        if !enqueue(queue, &project, [&body[..]].into_iter()) {
+            limited.push(cat);
+        }
     }
     respond(event_id(event.get("event_id")), 1, &limited, window_left())
 }
 
-/// Hands item payloads to a pipeline (errors, logs). False when its queue is full, which the
+/// Hands item payloads to a pipeline (errors, logs, spans). False when its queue is full, which the
 /// SDK learns as a rate limit for that category (ADR 0011).
 fn enqueue<'a>(
     queue: &pipeline::Queue,

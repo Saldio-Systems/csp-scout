@@ -41,6 +41,8 @@ pub struct AppState {
     pub errors: sentry::pipeline::Queue,
     /// Queue of the Sentry log pipeline (#19).
     pub logs: sentry::pipeline::Queue,
+    /// Queue of Sentry transactions and spans (#21).
+    pub spans: sentry::pipeline::Queue,
     /// Queues of Sentry sessions and user feedback (#20).
     pub sessions: sentry::pipeline::Queue,
     pub feedback: sentry::pipeline::Queue,
@@ -118,6 +120,7 @@ async fn main() {
         sentry_cfg.clone(),
     );
     let (logs, log_task) = sentry::logs::spawn(db.clone(), valkey.clone(), sentry_cfg.clone());
+    let (spans, span_task) = sentry::spans::spawn(db.clone(), sentry_cfg.clone());
     let (sessions, session_task) =
         sentry::sessions::spawn(db.clone(), valkey.clone(), sentry_cfg.clone());
     let (feedback, feedback_task) =
@@ -138,6 +141,7 @@ async fn main() {
         sentry: Arc::default(),
         errors,
         logs,
+        spans,
         sessions,
         feedback,
         blobs,
@@ -158,6 +162,7 @@ async fn main() {
         futures_util::future::join_all(writers.into_iter().chain([
             error_task,
             log_task,
+            span_task,
             session_task,
             feedback_task,
         ])),
@@ -366,7 +371,11 @@ async fn metrics(State(s): State<AppState>) -> ([(header::HeaderName, &'static s
         "# HELP cspscout_sentry_log_queue_depth Sentry log items waiting for processing\n# TYPE cspscout_sentry_log_queue_depth gauge\ncspscout_sentry_log_queue_depth {}\n",
         s.logs.depth()
     );
-    for (family, q) in [("session", &s.sessions), ("feedback", &s.feedback)] {
+    for (family, q) in [
+        ("span", &s.spans),
+        ("session", &s.sessions),
+        ("feedback", &s.feedback),
+    ] {
         let st = &q.stats;
         out += &c(
             &format!("cspscout_sentry_{family}_items_accepted_total"),
@@ -487,6 +496,7 @@ mod tests {
             user_secret: b"test-user-secret".to_vec(),
         };
         let (logs, _) = sentry::logs::spawn(db.clone(), valkey.clone(), cfg.clone());
+        let (spans, _) = sentry::spans::spawn(db.clone(), cfg.clone());
         let (sessions, _) = sentry::sessions::spawn(db.clone(), valkey.clone(), cfg.clone());
         let (feedback, _) = sentry::feedback::spawn(db.clone(), valkey.clone(), blobs.clone(), cfg);
         (
@@ -497,6 +507,7 @@ mod tests {
                 sentry: Arc::default(),
                 errors,
                 logs,
+                spans,
                 sessions,
                 feedback,
                 blobs,
@@ -3650,6 +3661,310 @@ mod tests {
         assert_eq!(
             scalar(&db, "SELECT count(*) FROM log_rollup_minute WHERE project_id = $1 AND bucket < now() - interval '14 days'", project).await,
             0
+        );
+    }
+
+    /// Tracing (#21): the captured Node trace, once as a transaction and once as span v2, and the
+    /// browser pageload, navigation and INP envelopes go through the envelope endpoint (one
+    /// transaction also through `/store/`). The trace API gives the same waterfall for both
+    /// formats with the trace's errors and logs; explorer, samples, Web Vitals and retention.
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL and Valkey"]
+    async fn spans_end_to_end() {
+        let (db, valkey) = deps().await;
+        let (tx_project, tx_key) = new_project(&db).await;
+        let (v2_project, v2_key) = new_project(&db).await;
+        let (web, web_key) = new_project(&db).await;
+        let (stored, stored_key) = new_project(&db).await;
+        let (st, _rx) = state(db.clone(), valkey.clone());
+        let blobs = st.blobs.clone();
+        let addr = spawn(st).await;
+        let (viewer, pw) = new_user(&db, "viewer", false).await;
+        let cookie = login(addr, &viewer, &pw).await.cookie();
+
+        // The fixtures carry the time they were captured: move every span to a minute ago.
+        fn shift(v: &mut Value, by: f64) {
+            match v {
+                Value::Object(o) => {
+                    for (k, x) in o.iter_mut() {
+                        match (k.as_str(), x.as_f64()) {
+                            ("start_timestamp" | "timestamp" | "end_timestamp", Some(t)) => {
+                                *x = json!(t + by)
+                            }
+                            _ => shift(x, by),
+                        }
+                    }
+                }
+                Value::Array(a) => a.iter_mut().for_each(|x| shift(x, by)),
+                _ => {}
+            }
+        }
+        let captured = 1797932076.0; // 2026-12-22 09:34 UTC, the capture runs
+        let by = chrono::Utc::now().timestamp() as f64 - 60.0 - captured;
+        let items = |dir: &str| -> Vec<Value> {
+            let mut files: Vec<_> = std::fs::read_dir(format!("tests/fixtures/{dir}"))
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .collect();
+            files.sort();
+            let mut out = vec![];
+            for f in files {
+                let raw = std::fs::read(f).unwrap();
+                let env = sentry::envelope::parse(&raw).unwrap();
+                for i in env
+                    .items
+                    .iter()
+                    .filter(|i| i.ty == "transaction" || i.ty == "span")
+                {
+                    let mut v: Value = serde_json::from_slice(i.payload).unwrap();
+                    shift(&mut v, by);
+                    out.push(json!([i.ty, v]));
+                }
+            }
+            out
+        };
+        let post = |project: i64, key: &str, item: &Value| {
+            let path = format!("/api/{project}/envelope/?sentry_key={key}");
+            let body = format!("{{}}\n{{\"type\":{}}}\n{}\n", item[0], item[1]);
+            async move {
+                let r = send(addr, "POST", &path, &[], body.as_bytes()).await;
+                assert_eq!(r.status, 200, "{}", r.body);
+            }
+        };
+        let tx = items("sentry-node-transaction");
+        for i in &tx {
+            post(tx_project, &tx_key, i).await;
+        }
+        for i in items("sentry-node-span-v2") {
+            post(v2_project, &v2_key, &i).await;
+        }
+        let mut web_spans = 0;
+        for dir in [
+            "sentry-browser-tracing-static",
+            "sentry-browser-tracing-stream",
+        ] {
+            for i in items(dir) {
+                // A transaction is its segment plus its children; a v2 item holds its spans.
+                web_spans += match i[1]["items"].as_array() {
+                    Some(a) => a.len(),
+                    None => 1 + i[1]["spans"].as_array().map_or(0, Vec::len),
+                } as i64;
+                post(web, &web_key, &i).await;
+            }
+        }
+        let path = format!("/api/{stored}/store/?sentry_key={stored_key}");
+        let r = send(addr, "POST", &path, &[], tx[0][1].to_string().as_bytes()).await;
+        assert_eq!(r.status, 200, "{}", r.body);
+
+        // An error and a log of the transaction's trace.
+        let trace_id = tx[0][1]["contexts"]["trace"]["trace_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let now = chrono::Utc::now().timestamp();
+        let event = json!({ "event_id": "0123456789abcdef0123456789abcdef", "timestamp": now,
+            "exception": { "values": [{ "type": "PaymentError", "value": "card declined" }] },
+            "contexts": { "trace": { "trace_id": trace_id, "span_id": "aaaabbbbccccdddd" } } });
+        post(tx_project, &tx_key, &json!(["event", event])).await;
+        let log = json!({ "items": [{ "timestamp": now, "trace_id": trace_id, "level": "info", "body": "charged" }] });
+        post(tx_project, &tx_key, &json!(["log", log])).await;
+
+        let sql = "SELECT count(*) FROM spans WHERE project_id = $1";
+        assert_eq!(wait_for(&db, sql, tx_project, 6).await, 6);
+        assert_eq!(wait_for(&db, sql, v2_project, 6).await, 6);
+        assert_eq!(wait_for(&db, sql, stored, 6).await, 6);
+        assert_eq!(wait_for(&db, sql, web, web_spans).await, web_spans);
+        let sql = "SELECT count(*) FROM events WHERE project_id = $1";
+        assert_eq!(wait_for(&db, sql, tx_project, 1).await, 1);
+        let sql = "SELECT count(*) FROM logs WHERE project_id = $1";
+        assert_eq!(wait_for(&db, sql, tx_project, 1).await, 1);
+
+        // The same waterfall from both formats: (depth, op, name, status) in start order.
+        let trace = |project: i64, id: String| {
+            let cookie = cookie.clone();
+            async move {
+                let r = api(
+                    addr,
+                    "GET",
+                    &format!("/api/traces/{id}?project={project}"),
+                    &cookie,
+                    Value::Null,
+                )
+                .await;
+                assert_eq!(r.status, 200, "{}", r.body);
+                r.json()
+            }
+        };
+        let waterfall = |t: &Value| -> Vec<(usize, String, String, String)> {
+            let spans = t["spans"].as_array().unwrap();
+            let parent = |id: &str| {
+                spans
+                    .iter()
+                    .find(|s| s["span_id"] == id)
+                    .and_then(|s| s["parent_span_id"].as_str())
+            };
+            spans
+                .iter()
+                .map(|s| {
+                    let (mut d, mut id) = (0, s["span_id"].as_str().unwrap());
+                    while let Some(p) = parent(id) {
+                        d += 1;
+                        id = p;
+                    }
+                    let f = |k: &str| s[k].as_str().unwrap().to_owned();
+                    (d, f("op"), f("name"), f("status"))
+                })
+                .collect()
+        };
+        let from_tx = trace(tx_project, trace_id.clone()).await;
+        let v2_trace: String =
+            sqlx::query_scalar("SELECT trace_id FROM spans WHERE project_id = $1 LIMIT 1")
+                .bind(v2_project)
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        let from_v2 = trace(v2_project, v2_trace).await;
+        assert_eq!(waterfall(&from_tx), waterfall(&from_v2));
+        assert_eq!(waterfall(&from_tx)[0].2, "GET /cart/42");
+        assert_eq!(from_tx["errors"][0]["title"], "PaymentError: card declined");
+        assert_eq!(from_tx["logs"], 1);
+        assert_eq!(from_v2["errors"], json!([]));
+        // Another project does not see the trace; a bad id is refused; a session is needed.
+        assert_eq!(
+            trace(v2_project, trace_id.clone()).await["spans"],
+            json!([])
+        );
+        let r = api(
+            addr,
+            "GET",
+            &format!("/api/traces/nope?project={tx_project}"),
+            &cookie,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(r.status, 400, "{}", r.body);
+        let r = send(
+            addr,
+            "GET",
+            &format!("/api/traces/{trace_id}?project={tx_project}"),
+            &[],
+            b"",
+        )
+        .await;
+        assert_eq!(r.status, 401);
+
+        // Explorer, by op and by description; the slowest spans of a group.
+        let range = |project: i64, extra: Value| {
+            let now = chrono::Utc::now();
+            let mut b = json!({ "project": project, "from": now - chrono::TimeDelta::hours(1), "to": now + chrono::TimeDelta::minutes(5) });
+            b.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            b
+        };
+        let call = |path: &'static str, body: Value| {
+            let cookie = cookie.clone();
+            async move {
+                let r = api(addr, "POST", path, &cookie, body).await;
+                assert_eq!(r.status, 200, "{}", r.body);
+                r.json()
+            }
+        };
+        let by_op = call("/api/spans/summary", range(tx_project, json!({}))).await;
+        let ops = by_op["items"].as_array().unwrap();
+        assert_eq!(ops.len(), 5);
+        assert_eq!(ops[0]["op"], "http.server", "most total time first");
+        let db_row = ops.iter().find(|o| o["op"] == "db.query").unwrap();
+        assert_eq!(db_row["count"], 2);
+        assert!(db_row["p95_ms"].as_f64().unwrap() >= db_row["p75_ms"].as_f64().unwrap());
+        let by_desc = call(
+            "/api/spans/summary",
+            range(
+                tx_project,
+                json!({ "group_by": "description", "op": "db.query", "search": "carts" }),
+            ),
+        )
+        .await;
+        assert_eq!(
+            by_desc["items"],
+            json!([{ "op": "db.query", "description": "SELECT * FROM carts WHERE id = %s AND owner = %s",
+                     "count": 1, "avg_ms": by_desc["items"][0]["avg_ms"], "p75_ms": by_desc["items"][0]["p75_ms"],
+                     "p95_ms": by_desc["items"][0]["p95_ms"], "total_ms": by_desc["items"][0]["total_ms"] }])
+        );
+        let r = api(
+            addr,
+            "POST",
+            "/api/spans/summary",
+            &cookie,
+            range(tx_project, json!({ "group_by": "name" })),
+        )
+        .await;
+        assert_eq!(r.status, 400, "{}", r.body);
+        let samples = call(
+            "/api/spans/samples",
+            range(tx_project, json!({ "op": "db.query" })),
+        )
+        .await;
+        let durations: Vec<f64> = samples["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["duration_ms"].as_f64().unwrap())
+            .collect();
+        assert_eq!(durations.len(), 2);
+        assert!(durations[0] >= durations[1]);
+        assert_eq!(samples["items"][0]["trace_id"], json!(trace_id));
+
+        // Web Vitals per page and release: the transaction's measurements, the streamed
+        // vitals of its pageload or navigation, and INP sent on its own.
+        let v = call("/api/vitals", range(web, json!({}))).await;
+        let mut totals: Vec<&String> = v["totals"].as_object().unwrap().keys().collect();
+        totals.sort();
+        assert_eq!(totals, ["cls", "fcp", "inp", "lcp", "ttfb"]);
+        let page = |p: &str| {
+            v["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|i| i["page"] == p && i["release"] == "demo@1.0.0")
+                .unwrap_or_else(|| panic!("{p}: {v}"))["vitals"]
+                .clone()
+        };
+        let home = page("/tracing.html");
+        for (vital, n) in [("lcp", 2), ("fcp", 2), ("ttfb", 2), ("cls", 2), ("inp", 1)] {
+            assert_eq!(home[vital]["count"], n, "{vital}: {home}");
+        }
+        assert_eq!(home["inp"]["p75"], 320.0);
+        let cart = page("/cart");
+        assert_eq!(cart["inp"]["count"], 1, "{cart}");
+        assert_eq!(cart["lcp"]["count"], 1, "{cart}");
+
+        // Retention: spans received more than 14 days ago go.
+        sqlx::query(
+            "UPDATE spans SET received_at = now() - interval '20 days' WHERE project_id = $1",
+        )
+        .bind(stored)
+        .execute(&db)
+        .await
+        .unwrap();
+        jobs::retention(&db, &blobs).await.unwrap();
+        assert_eq!(
+            scalar(
+                &db,
+                "SELECT count(*) FROM spans WHERE project_id = $1",
+                stored
+            )
+            .await,
+            0
+        );
+        assert_eq!(
+            scalar(
+                &db,
+                "SELECT count(*) FROM spans WHERE project_id = $1",
+                tx_project
+            )
+            .await,
+            6
         );
     }
 
