@@ -536,7 +536,7 @@ async fn score_issues(
     .map(|(id, hosts, paths)| (id, (hosts, paths)))
     .collect();
     let mut found: BTreeMap<i64, Vec<String>> = BTreeMap::new();
-    // Issues with a report whose policy does not allow the host.
+    // Issues with a report that does not confirm that its policy allows the host.
     let mut not_allowed = HashSet::new();
     for ((project, fp), reports) in groups {
         let Some(id) = issue_ids.get(&(project, fp.to_vec())) else {
@@ -552,11 +552,16 @@ async fn score_issues(
         let per_policy = reports
             .iter()
             .filter(|v| policies.insert(v.policy.as_ref().map(|p| &p.0)))
-            .take(MAX_POLICIES);
-        for v in per_policy {
+            .take(MAX_POLICIES + 1);
+        for (n, v) in per_policy.enumerate() {
+            // Policies past the limit are not read, so none of them may confirm the host.
+            if n == MAX_POLICIES {
+                not_allowed.insert(*id);
+                break;
+            }
             let host = risk::host_signals(v, allowed_hosts);
             let has = |signal: &str| host.iter().any(|s| s == signal);
-            if v.policy.is_some() && !has(risk::ALLOWED_HOST) && !has(risk::OWN_HOST) {
+            if !has(risk::ALLOWED_HOST) && !has(risk::OWN_HOST) {
                 not_allowed.insert(*id);
             }
             if !has(risk::OWN_HOST) && recent_hosts.contains(&(project, first.blocked_host.clone()))

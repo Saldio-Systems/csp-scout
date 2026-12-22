@@ -2029,6 +2029,12 @@ mod tests {
         assert_eq!(real.1.as_deref(), Some("high"), "{:?}", real.2);
         assert_eq!(scalar(&db, alerts, project).await, 4);
 
+        // Reports without a policy (integrity reports never have one) do not confirm it either.
+        let bare = "https://bare.top/a.js";
+        report("script-src-elem", bare, "/checkout", "", "img-src bare.top").await;
+        assert_eq!(risk("bare.top").await.1.as_deref(), Some("low"));
+        report("script-src-elem", bare, "/checkout", "", "").await;
+        assert_eq!(risk("bare.top").await.1.as_deref(), Some("high"));
         // Sensitive pages: defaults for every project, changed by admins, checked.
         let ppath = format!("/api/projects/{project}");
         let patch = async |v: Value| api(addr, "PATCH", &ppath, &cookie, v).await.status;
@@ -2046,6 +2052,24 @@ mod tests {
                 .2
                 .contains(&"sensitive-page:cart".to_owned())
         );
+        // Many forged policies in one batch cannot push the real one past the limit.
+        let flood: Vec<Value> = (0..12)
+            .map(|n| {
+                let policy = if n < 11 { format!("img-src flood.top; x{n}") } else { "script-src 'self'".into() };
+                json!({ "type": "csp-violation", "age": 1, "url": "https://shop.example.com/cart", "body": {
+                    "documentURL": "https://shop.example.com/cart", "blockedURL": "https://flood.top/a.js",
+                    "effectiveDirective": "script-src-elem", "disposition": "enforce", "originalPolicy": policy,
+                }})
+            })
+            .collect();
+        let body = Value::Array(flood).to_string();
+        let r = send(addr, "POST", &format!("/r/{key}"), &[], body.as_bytes()).await;
+        assert_eq!(r.status, 204, "{}", r.body);
+        let done =
+            "SELECT count(*) FROM reports WHERE project_id = $1 AND blocked_host = 'flood.top'";
+        assert_eq!(wait_for(&db, done, project, 12).await, 12);
+        let flood = risk("flood.top").await;
+        assert_eq!(flood.1.as_deref(), Some("high"), "{:?}", flood.2);
         writer.abort();
     }
 
