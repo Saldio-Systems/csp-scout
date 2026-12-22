@@ -9,6 +9,7 @@ const links = computed(() => [
   ...(can('admin') ? [
     { label: t('settings.integrations'), icon: 'i-lucide-plug', to: link('/settings/integrations') },
     { label: t('nav.users'), icon: 'i-lucide-users', to: link('/settings/users') },
+    { label: t('settings.serviceAccounts'), icon: 'i-lucide-server-cog', to: link('/settings/service-accounts') },
     { label: t('settings.general'), icon: 'i-lucide-sliders-horizontal', to: link('/settings/general') },
     { label: t('nav.auditLog'), icon: 'i-lucide-scroll-text', to: link('/settings/audit') },
   ] : []),

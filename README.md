@@ -182,6 +182,8 @@ It must be changed on first login. An admin creates further users under *Setting
 
 Security: passwords are hashed with Argon2id (64 MiB, 3 iterations) and need at least 12 characters and a zxcvbn score of 3 or more. The session cookie is `HttpOnly`, `SameSite=Strict` and `Secure` (with the `__Host-Http-` prefix) and ends with the browser session. On the server it expires after 8 hours idle and after 7 days at most. Write requests must come from the same origin. After 5 failed attempts per user (20 per IP) the login is locked with exponential backoff, for at most 15 minutes.
 
+**Automation.** A service account (*Settings → Service accounts*, admins only) has tokens with scopes and configures projects, ingest keys, integrations, alert rules and settings without a user's password. See the [configuration API](docs/configuration-api.md) and [ADR 0030](docs/adr/0030-service-accounts-and-configuration-api.md).
+
 Set `COOKIE_SECURE=false` only when the UI is reached over plain HTTP on a host other than `localhost` (a test VM, for example). Production runs over HTTPS.
 
 ## Using CSP Scout

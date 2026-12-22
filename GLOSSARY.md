@@ -69,3 +69,25 @@ _Avoid_: phishing domain, typosquat
 **Sensitive page**:
 A page where visitors enter credentials, payment or account data, named by path words an admin sets per project.
 _Avoid_: critical page, protected page
+
+## Projects and access
+
+**Archived project**:
+A project that takes no more reports but keeps its data and its slug. It can be restored; a project is never deleted.
+_Avoid_: deleted project, disabled project
+
+**Service account**:
+An identity for a machine that configures CSP Scout. Not a user: it has no password, no role and no login.
+_Avoid_: bot, technical user, API user
+
+**Service account token**:
+A secret that lets a machine act as one service account, limited by its scopes. An account can have several.
+_Avoid_: API token, API key
+
+**Upload token**:
+A secret that lets a build pipeline upload source maps for chosen projects, and nothing else. Does not belong to a service account.
+_Avoid_: API token, auth token
+
+**Scope**:
+One permission of a service account token or upload token. It applies to the token, never to a user.
+_Avoid_: role (what a user may do), permission level

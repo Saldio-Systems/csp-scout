@@ -43,3 +43,4 @@ An ADR records one architecture decision: the context that forced it, what we de
 | [0027](0027-nonce-masked-policies-with-raw-retention.md) | Store policies with masked nonces, delete them with their reports | Proposed |
 | [0028](0028-keep-utm-values-of-page-urls.md) | Keep the UTM values of page URLs, drop the rest of the query | Proposed |
 | [0029](0029-explainable-issue-risk-at-ingest.md) | Rule-based, explainable issue risk, scored at ingest | Accepted |
+| [0030](0030-service-accounts-and-configuration-api.md) | Service accounts with scoped tokens, and a supported configuration API | Accepted |

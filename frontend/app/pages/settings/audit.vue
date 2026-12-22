@@ -2,7 +2,7 @@
 import type { TableColumn } from '@nuxt/ui'
 
 definePageMeta({ admin: true })
-interface Entry { id: number; at: string; actor: string | null; action: string; target: string | null; details: unknown }
+interface Entry { id: number; at: string; actor: string | null; service_account_id: number | null; token: string | null; action: string; target: string | null; details: unknown }
 const items = ref<Entry[]>([])
 const more = ref(true)
 const loading = ref(false)
@@ -23,7 +23,9 @@ async function load() {
 onMounted(load)
 const columns: TableColumn<Entry>[] = [
   { accessorKey: 'at', header: t('explorer.time'), cell: ({ row }) => h('span', { class: 'tabular whitespace-nowrap text-muted' }, dateTime(row.original.at)) },
-  { accessorKey: 'actor', header: t('audit.actor'), cell: ({ row }) => row.original.actor ?? t('audit.system') },
+  { accessorKey: 'actor', header: t('audit.actor'), cell: ({ row }) => row.original.service_account_id
+    ? h('div', {}, [row.original.actor, h('div', { class: 'text-xs text-muted' }, t('audit.serviceAccount', { token: row.original.token ?? '' }))])
+    : row.original.actor ?? t('audit.system') },
   { accessorKey: 'action', header: t('audit.action'), cell: ({ row }) => h('code', { class: 'mono' }, row.original.action) },
   { accessorKey: 'target', header: t('audit.target'), cell: ({ row }) => h('span', { class: 'mono' }, row.original.target ?? '') },
   {

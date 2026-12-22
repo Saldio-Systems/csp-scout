@@ -1,8 +1,9 @@
 //! Integrations (admin) and alert rules (analyst and up), ADR 0010.
 //! Secrets are write-only: no answer and no audit entry ever contains one.
 
+use super::service_accounts::{CONFIG_WRITE, Caller};
 use super::views::check_name;
-use super::{ApiError, ApiResult, audit};
+use super::{Actor, ApiError, ApiResult, audit};
 use crate::AppState;
 use crate::alerts::send::Outcome;
 use crate::alerts::{self, SEVERITIES, Secrets, TRIGGERS};
@@ -214,7 +215,8 @@ pub struct IntegrationRow {
     enabled: bool,
     last_success_at: Option<DateTime<Utc>>,
     last_error_at: Option<DateTime<Utc>>,
-    /// Admins only.
+    /// Admins with a session only: it can quote the answer of the target, so a token could read
+    /// internal services through it.
     last_error: Option<String>,
     updated_at: DateTime<Utc>,
 }
@@ -227,26 +229,53 @@ pub struct ProjectQuery {
 /// Every role may list them (rule editors pick targets); configuration only for admins.
 pub async fn list_integrations(
     State(s): State<AppState>,
-    auth: Auth,
+    caller: Caller,
     Query(q): Query<ProjectQuery>,
 ) -> ApiResult<Json<Vec<IntegrationRow>>> {
+    caller.require(Role::Viewer, CONFIG_WRITE)?;
+    Ok(Json(integrations(&s.db, &caller, q.project, None).await?))
+}
+
+pub async fn get_integration(
+    State(s): State<AppState>,
+    caller: Caller,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<IntegrationRow>> {
+    caller.require(Role::Viewer, CONFIG_WRITE)?;
+    integrations(&s.db, &caller, None, Some(id))
+        .await?
+        .pop()
+        .map(Json)
+        .ok_or_else(ApiError::not_found)
+}
+
+async fn integrations(
+    db: &PgPool,
+    caller: &Caller,
+    project: Option<i64>,
+    id: Option<i64>,
+) -> Result<Vec<IntegrationRow>, sqlx::Error> {
     let mut rows: Vec<IntegrationRow> = sqlx::query_as(
         "SELECT id, name, kind, config, (secret IS NOT NULL) AS has_secret, project_ids, enabled,
                 last_success_at, last_error_at, last_error, updated_at
          FROM integrations
-         WHERE $1::bigint IS NULL OR project_ids = '{}' OR $1 = ANY(project_ids)
+         WHERE ($1::bigint IS NULL OR project_ids = '{}' OR $1 = ANY(project_ids))
+           AND ($2::bigint IS NULL OR id = $2)
          ORDER BY name",
     )
-    .bind(q.project)
-    .fetch_all(&s.db)
+    .bind(project)
+    .bind(id)
+    .fetch_all(db)
     .await?;
-    if auth.role != Role::Admin {
-        for r in &mut rows {
+    for r in &mut rows {
+        if !caller.sees_config() {
             r.config = Value::Null;
+        }
+        if !caller.is_admin_user() {
             r.last_error = None;
         }
     }
-    Ok(Json(rows))
+    Ok(rows)
 }
 
 /// Secret fields: absent keeps the stored value, "" removes it, any other value replaces it.
@@ -292,10 +321,10 @@ pub struct IntegrationBody {
 
 pub async fn create_integration(
     State(s): State<AppState>,
-    auth: Auth,
+    caller: Caller,
     Json(b): Json<IntegrationBody>,
 ) -> ApiResult<Json<Value>> {
-    auth.require(Role::Admin)?;
+    caller.require(Role::Admin, CONFIG_WRITE)?;
     let name = check_name(b.name.as_deref().unwrap_or_default())?;
     let kind = b.kind.as_deref().unwrap_or_default();
     if !KINDS.contains(&kind) {
@@ -330,7 +359,7 @@ pub async fn create_integration(
     .await?;
     audit(
         &s,
-        auth.user_id,
+        caller.actor(),
         "integration.create",
         id,
         json!({ "name": name, "kind": kind, "config": config, "project_ids": projects, "enabled": enabled }),
@@ -344,11 +373,11 @@ type StoredIntegration = (String, String, Value, Option<Vec<u8>>, Vec<i64>, bool
 
 pub async fn update_integration(
     State(s): State<AppState>,
-    auth: Auth,
+    caller: Caller,
     Path(id): Path<i64>,
     Json(b): Json<IntegrationBody>,
 ) -> ApiResult<Json<Value>> {
-    auth.require(Role::Admin)?;
+    caller.require(Role::Admin, CONFIG_WRITE)?;
     let (name, kind, config, secret, projects, enabled): StoredIntegration = sqlx::query_as(
         "SELECT name, kind, config, secret, project_ids, enabled FROM integrations WHERE id = $1",
     )
@@ -394,7 +423,7 @@ pub async fn update_integration(
     .await?;
     audit(
         &s,
-        auth.user_id,
+        caller.actor(),
         "integration.update",
         id,
         json!({ "name": name, "config": config, "project_ids": projects, "enabled": enabled,
@@ -431,10 +460,10 @@ impl IntegrationBody {
 
 pub async fn delete_integration(
     State(s): State<AppState>,
-    auth: Auth,
+    caller: Caller,
     Path(id): Path<i64>,
 ) -> ApiResult<StatusCode> {
-    auth.require(Role::Admin)?;
+    caller.require(Role::Admin, CONFIG_WRITE)?;
     let name: String = sqlx::query_scalar("DELETE FROM integrations WHERE id = $1 RETURNING name")
         .bind(id)
         .fetch_optional(&s.db)
@@ -442,7 +471,7 @@ pub async fn delete_integration(
         .ok_or_else(ApiError::not_found)?;
     audit(
         &s,
-        auth.user_id,
+        caller.actor(),
         "integration.delete",
         id,
         json!({ "name": name }),
@@ -561,27 +590,48 @@ pub struct RulesQuery {
 
 pub async fn list_rules(
     State(s): State<AppState>,
-    _auth: Auth,
+    caller: Caller,
     Query(q): Query<RulesQuery>,
 ) -> ApiResult<Json<Vec<RuleRow>>> {
-    let mut rules: Vec<RuleRow> = sqlx::query_as(
+    caller.require(Role::Viewer, CONFIG_WRITE)?;
+    Ok(Json(rules(&s.db, "project_id", q.project).await?))
+}
+
+pub async fn get_rule(
+    State(s): State<AppState>,
+    caller: Caller,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<RuleRow>> {
+    caller.require(Role::Viewer, CONFIG_WRITE)?;
+    rules(&s.db, "id", id)
+        .await?
+        .pop()
+        .map(Json)
+        .ok_or_else(ApiError::not_found)
+}
+
+async fn rules(db: &PgPool, column: &str, id: i64) -> Result<Vec<RuleRow>, sqlx::Error> {
+    let sql = format!(
         "SELECT r.id, r.project_id, r.name, r.enabled, r.trigger, r.filter, r.threshold, r.window_minutes,
-                r.severity, r.notify_resolved, r.state, r.state_changed_at, u.username AS created_by,
+                r.severity, r.notify_resolved, r.state, r.state_changed_at, COALESCE(u.username, sa.name) AS created_by,
                 r.updated_at,
                 (SELECT max(d.created_at) FROM alert_deliveries d WHERE d.rule_id = r.id) AS last_delivery_at
          FROM alert_rules r LEFT JOIN users u ON u.id = r.created_by
-         WHERE r.project_id = $1 ORDER BY r.name, r.id",
-    )
-    .bind(q.project)
-    .fetch_all(&s.db)
-    .await?;
-    let targets: Vec<(i64, i64)> = sqlx::query_as(
+         LEFT JOIN service_accounts sa ON sa.id = r.created_by_service_account
+         WHERE r.{column} = $1 ORDER BY r.name, r.id"
+    );
+    let mut rules: Vec<RuleRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(id)
+        .fetch_all(db)
+        .await?;
+    let sql = format!(
         "SELECT t.rule_id, t.integration_id FROM alert_rule_targets t
-         JOIN alert_rules r ON r.id = t.rule_id WHERE r.project_id = $1 ORDER BY t.integration_id",
-    )
-    .bind(q.project)
-    .fetch_all(&s.db)
-    .await?;
+         JOIN alert_rules r ON r.id = t.rule_id WHERE r.{column} = $1 ORDER BY t.integration_id"
+    );
+    let targets: Vec<(i64, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(id)
+        .fetch_all(db)
+        .await?;
     for r in &mut rules {
         r.targets = targets
             .iter()
@@ -589,7 +639,7 @@ pub async fn list_rules(
             .map(|(_, i)| *i)
             .collect();
     }
-    Ok(Json(rules))
+    Ok(rules)
 }
 
 #[derive(Deserialize)]
@@ -745,10 +795,10 @@ fn audit_details(project: i64, r: &Rule) -> Value {
 
 pub async fn create_rule(
     State(s): State<AppState>,
-    auth: Auth,
+    caller: Caller,
     Json(b): Json<RuleBody>,
 ) -> ApiResult<Json<Value>> {
-    auth.require(Role::Analyst)?;
+    caller.require(Role::Analyst, CONFIG_WRITE)?;
     let project = b.project_id.ok_or_else(|| bad("project_id missing"))?;
     let rule = Rule {
         name: String::new(),
@@ -779,11 +829,15 @@ pub async fn create_rule(
         Some(_) => {}
     }
     check_targets(&s.db, project, &rule.targets).await?;
+    let (user, account) = match caller.actor() {
+        Actor::User(id) => (Some(id), None),
+        Actor::ServiceAccount { id, .. } => (None, Some(id)),
+    };
     let mut tx = s.db.begin().await?;
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO alert_rules (project_id, name, enabled, trigger, filter, threshold, window_minutes,
-                                  severity, notify_resolved, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id",
+                                  severity, notify_resolved, created_by, created_by_service_account)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id",
     )
     .bind(project)
     .bind(&rule.name)
@@ -794,14 +848,15 @@ pub async fn create_rule(
     .bind(rule.window_minutes)
     .bind(&rule.severity)
     .bind(rule.notify_resolved)
-    .bind(auth.user_id)
+    .bind(user)
+    .bind(account)
     .fetch_one(&mut *tx)
     .await?;
     save_targets(&mut tx, id, &rule.targets).await?;
     tx.commit().await?;
     audit(
         &s,
-        auth.user_id,
+        caller.actor(),
         "alert.create",
         id,
         audit_details(project, &rule),
@@ -825,11 +880,11 @@ type StoredRule = (
 
 pub async fn update_rule(
     State(s): State<AppState>,
-    auth: Auth,
+    caller: Caller,
     Path(id): Path<i64>,
     Json(b): Json<RuleBody>,
 ) -> ApiResult<StatusCode> {
-    auth.require(Role::Analyst)?;
+    caller.require(Role::Analyst, CONFIG_WRITE)?;
     let (
         project,
         name,
@@ -896,7 +951,7 @@ pub async fn update_rule(
     tx.commit().await?;
     audit(
         &s,
-        auth.user_id,
+        caller.actor(),
         "alert.update",
         id,
         audit_details(project, &rule),
@@ -907,10 +962,10 @@ pub async fn update_rule(
 
 pub async fn delete_rule(
     State(s): State<AppState>,
-    auth: Auth,
+    caller: Caller,
     Path(id): Path<i64>,
 ) -> ApiResult<StatusCode> {
-    auth.require(Role::Analyst)?;
+    caller.require(Role::Analyst, CONFIG_WRITE)?;
     let (project, name): (i64, String) =
         sqlx::query_as("DELETE FROM alert_rules WHERE id = $1 RETURNING project_id, name")
             .bind(id)
@@ -919,7 +974,7 @@ pub async fn delete_rule(
             .ok_or_else(ApiError::not_found)?;
     audit(
         &s,
-        auth.user_id,
+        caller.actor(),
         "alert.delete",
         id,
         json!({ "project_id": project, "name": name }),
