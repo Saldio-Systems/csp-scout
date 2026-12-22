@@ -15,7 +15,7 @@
 use super::event::{Ctx, hex_id, text, timestamp};
 use super::logs::attributes;
 use super::pipeline::{Config, Queue, Raw, Stats};
-use crate::enrich::{clean_or_cut, truncate};
+use crate::enrich::{MAX_URL, clean_url, truncate};
 use crate::ingest::writer::{self, Summary};
 use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::{Map, Value};
@@ -259,7 +259,7 @@ fn finish(project_id: i64, p: Parts, ctx: &Ctx) -> Option<Span> {
         .iter()
         .find_map(|k| attrs.get(*k).and_then(Value::as_str))
         .unwrap_or_default();
-    let quoted_ids = QUOTED_IDS.contains(&system);
+    let dialect = Dialect::of(system);
     // The statement and its parameters also come as attributes, whatever the op.
     if !ctx.identified {
         attrs.retain(|k, _| !k.to_ascii_lowercase().starts_with("db.query.parameter"));
@@ -268,7 +268,7 @@ fn finish(project_id: i64, p: Parts, ctx: &Ctx) -> Option<Span> {
             if (k == "db.statement" || k == "db.query.text")
                 && let Some(sql) = v.as_str()
             {
-                *v = Value::String(scrub_sql(sql, quoted_ids));
+                *v = Value::String(scrub_sql(sql, dialect));
             }
         }
     }
@@ -280,7 +280,7 @@ fn finish(project_id: i64, p: Parts, ctx: &Ctx) -> Option<Span> {
     } else {
         clean_urls(&name, ctx.strip_query)
     };
-    let description = describe(&op, &name, quoted_ids);
+    let description = describe(&op, &name, dialect);
     // SQL literals may be personal data: `strict` keeps only the statement without them.
     let name = if op.starts_with("db") && !ctx.identified {
         description.clone()
@@ -308,17 +308,37 @@ fn finish(project_id: i64, p: Parts, ctx: &Ctx) -> Option<Span> {
     })
 }
 
-/// Absolute URLs (`GET https://…`) cleaned as in attributes; relative ones lose query and fragment.
+/// URLs in a name lose credentials and fragment, and their query unless kept. Any other word loses
+/// its query too; `#` is cut only from paths, so CSS selectors (`button#slow`) keep it.
 fn clean_urls(name: &str, strip_query: bool) -> String {
     name.split(' ')
         .map(|tok| {
-            let b = tok.as_bytes();
-            let absolute = [&b"http://"[..], b"https://"]
-                .iter()
-                .any(|p| b.get(..p.len()).is_some_and(|h| h.eq_ignore_ascii_case(p)));
-            match tok.find(['?', '#']) {
-                _ if absolute => clean_or_cut(tok, strip_query),
-                Some(i) if strip_query && tok.starts_with('/') => tok[..i].to_owned(),
+            let absolute = tok.find("://").is_some_and(|s| {
+                s > 0
+                    && tok[..s]
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"+-.".contains(&c))
+            });
+            if absolute {
+                // Unparseable: no userinfo, and nothing from the first `?` or `#` on.
+                return clean_url(tok, strip_query).map_or_else(
+                    || {
+                        let s = tok.find("://").unwrap_or_default() + 3;
+                        let rest = &tok[s..tok.find(['?', '#']).unwrap_or(tok.len())];
+                        let auth = rest.find('/').unwrap_or(rest.len());
+                        let host = rest[..auth].rfind('@').map_or(0, |a| a + 1);
+                        truncate(&format!("{}{}", &tok[..s], &rest[host..]), MAX_URL)
+                    },
+                    |u| u.full,
+                );
+            }
+            let cut = match tok.find('#') {
+                Some(h) if tok.starts_with('/') => h,
+                _ => tok.len(),
+            };
+            let tok = &tok[..cut];
+            match tok.find('?') {
+                Some(q) if strip_query => tok[..q].to_owned(),
                 _ => tok.to_owned(),
             }
         })
@@ -349,9 +369,9 @@ fn display_name(op: &str, is_segment: bool, name: String, attrs: &Map<String, Va
 
 /// The name without values: SQL literals become `%s` (lists collapse to one), ids in URL
 /// paths become `*`. Other names group as they are.
-pub fn describe(op: &str, name: &str, quoted_ids: bool) -> String {
+pub fn describe(op: &str, name: &str, dialect: Dialect) -> String {
     if op.starts_with("db") {
-        scrub_sql(name, quoted_ids)
+        scrub_sql(name, dialect)
     } else if op.starts_with("http.") || op.starts_with("resource.") {
         name.split('/')
             .map(|seg| if id_like(seg) { "*" } else { seg })
@@ -371,19 +391,29 @@ fn id_like(seg: &str) -> bool {
                 && seg.bytes().any(|b| b.is_ascii_digit())))
 }
 
-/// Databases where `"…"` is an identifier; elsewhere (MySQL, unknown) it may be a string.
-const QUOTED_IDS: &[&str] = &[
-    "postgresql",
-    "sqlite",
-    "oracle",
-    "mssql",
-    "microsoft.sql_server",
-];
+/// How a database quotes, so the scrubber ends a literal where the database ends it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Dialect {
+    /// Standard SQL: `"…"` is an identifier and `\` an ordinary character (except in PostgreSQL's
+    /// `E'…'`).
+    Standard,
+    /// MySQL, MariaDB or not known: `"…"` is a string and `\` may escape. `'C:\'` ends at its
+    /// quote in standard SQL but not in MySQL, so a `\` before a quote hides the rest.
+    Backslash,
+}
 
-/// Literals become `%s`: quoted strings (doubled quotes and backslashes escape, so MySQL's `\'`
-/// cannot end one early), dollar-quoted strings and numbers. An unterminated literal runs to the
-/// end: when unsure, more is hidden, not less.
-fn scrub_sql(sql: &str, quoted_ids: bool) -> String {
+impl Dialect {
+    pub fn of(system: &str) -> Self {
+        match system {
+            "postgresql" | "sqlite" | "oracle" | "mssql" | "microsoft.sql_server" => Self::Standard,
+            _ => Self::Backslash,
+        }
+    }
+}
+
+/// Literals become `%s`: quoted strings, dollar-quoted strings and numbers. An unterminated or
+/// ambiguous literal runs to the end: when unsure, more is hidden, not less.
+fn scrub_sql(sql: &str, dialect: Dialect) -> String {
     let b = sql.as_bytes();
     let mut out = String::with_capacity(sql.len());
     let mut i = 0;
@@ -391,9 +421,21 @@ fn scrub_sql(sql: &str, quoted_ids: bool) -> String {
     while i < b.len() {
         let c = b[i];
         let ident = prev.is_ascii_alphanumeric() || prev == b'_';
+        // PostgreSQL's `E'…'` escapes with backslashes.
+        let e_string = dialect == Dialect::Standard
+            && matches!(prev, b'E' | b'e')
+            && !out[..out.len() - 1]
+                .bytes()
+                .next_back()
+                .is_some_and(|p| p.is_ascii_alphanumeric() || p == b'_');
+        let escapes = if e_string {
+            Dialect::Backslash
+        } else {
+            dialect
+        };
         let literal = match c {
-            b'\'' => Some(quoted(b, i)),
-            b'"' if !quoted_ids => Some(quoted(b, i)),
+            b'\'' => Some(quoted(b, i, escapes)),
+            b'"' if dialect != Dialect::Standard => Some(quoted(b, i, escapes)),
             b'$' if !ident => dollar(sql, i),
             _ => None,
         };
@@ -429,12 +471,13 @@ fn scrub_sql(sql: &str, quoted_ids: bool) -> String {
 }
 
 /// The end of the literal quoted by `b[i]`.
-fn quoted(b: &[u8], i: usize) -> usize {
+fn quoted(b: &[u8], i: usize, dialect: Dialect) -> usize {
     let q = b[i];
     let mut j = i + 1;
     while j < b.len() {
         match b[j] {
-            b'\\' => j += 2,
+            b'\\' if dialect == Dialect::Backslash && b.get(j + 1) == Some(&q) => return b.len(),
+            b'\\' if dialect == Dialect::Backslash => j += 2,
             x if x == q && b.get(j + 1) == Some(&q) => j += 2,
             x if x == q => return j + 1,
             _ => j += 1,
@@ -692,51 +735,81 @@ mod tests {
         assert_eq!(
             scrub_sql(
                 "select a1, \"t2\".x from t2 where s = 'it''s'  and n >= -3.5 limit $1 offset ?",
-                true
+                Dialect::Standard
             ),
             "select a1, \"t2\".x from t2 where s = %s and n >= -%s limit $1 offset ?"
         );
         assert_eq!(
-            scrub_sql("INSERT INTO t VALUES (1,2,'x')", true),
+            scrub_sql("INSERT INTO t VALUES (1,2,'x')", Dialect::Standard),
             "INSERT INTO t VALUES (%s)"
         );
-        // A backslash cannot end a literal early (MySQL), nor a dollar quote hide its body.
-        for (sql, want) in [
+        // Each literal ends where the database ends it; a dollar quote cannot hide its body.
+        let tricky = r"WHERE p = 'C:\' AND mail = 'anna@x.com'";
+        for (sql, dialect, want) in [
             (
                 r"WHERE s = 'it\'s anna@x.com' AND t = 1",
-                "WHERE s = %s AND t = %s",
+                Dialect::Backslash,
+                "WHERE s = %s",
             ),
             (
+                r"WHERE s = E'it\'s anna@x.com' AND t = 1",
+                Dialect::Standard,
+                "WHERE s = E%s",
+            ),
+            (tricky, Dialect::Standard, "WHERE p = %s AND mail = %s"),
+            (
+                r"WHERE p = 'C:\\' AND t = 1",
+                Dialect::Backslash,
+                "WHERE p = %s AND t = %s",
+            ),
+            (tricky, Dialect::Backslash, "WHERE p = %s"),
+            (
                 "SELECT $$anna@x.com$$, $t$it's$t$ FROM u",
+                Dialect::Standard,
                 "SELECT %s FROM u",
             ),
             (
                 "SELECT a$1 FROM u WHERE id = $1",
+                Dialect::Standard,
                 "SELECT a$1 FROM u WHERE id = $1",
             ),
-            ("WHERE note = 'never closed anna@x.com", "WHERE note = %s"),
-            ("WHERE é1 = 2", "WHERE é1 = %s"),
+            (
+                "WHERE note = 'never closed anna@x.com",
+                Dialect::Standard,
+                "WHERE note = %s",
+            ),
+            ("WHERE é1 = 2", Dialect::Standard, "WHERE é1 = %s"),
         ] {
-            assert_eq!(scrub_sql(sql, true), want, "{sql}");
+            assert_eq!(scrub_sql(sql, dialect), want, "{sql} {dialect:?}");
         }
         // `"…"` is a string where the database is MySQL or unknown.
         assert_eq!(
-            scrub_sql(r#"SELECT * FROM u WHERE mail = "anna@x.com""#, false),
+            scrub_sql(
+                r#"SELECT * FROM u WHERE mail = "anna@x.com""#,
+                Dialect::Backslash
+            ),
             "SELECT * FROM u WHERE mail = %s"
         );
         assert_eq!(
-            describe("resource.script", "/assets/index-762NNmpL.js", false),
+            describe(
+                "resource.script",
+                "/assets/index-762NNmpL.js",
+                Dialect::Backslash
+            ),
             "/assets/index-762NNmpL.js"
         );
         assert_eq!(
             describe(
                 "http.client",
                 "GET https://api.example.com/v2/users/42/orders/deadbeef01",
-                false
+                Dialect::Backslash
             ),
             "GET https://api.example.com/v2/users/*/orders/*"
         );
-        assert_eq!(describe("ui.load", "Load 42", false), "Load 42");
+        assert_eq!(
+            describe("ui.load", "Load 42", Dialect::Backslash),
+            "Load 42"
+        );
     }
 
     #[test]
@@ -804,6 +877,19 @@ mod tests {
             "GET https://api.example.com/a"
         );
         assert_eq!(name("resource.script", "/app.js?v=3#x"), "/app.js");
+        // Any word loses its query; any scheme is a URL, parsed or not.
+        assert_eq!(name("function", "checkout?card=4111"), "checkout");
+        assert_eq!(
+            name(
+                "http.client",
+                "GET ftp://bob:pw@files.example.com/a?k=s3cret"
+            ),
+            "GET ftp://files.example.com/a"
+        );
+        assert_eq!(
+            name("http.client", "GET https://bob:pw@[bad/a?k=s3cret#x"),
+            "GET https://[bad/a"
+        );
         assert_eq!(
             name("ui.interaction.click", "body > button#slow"),
             "body > button#slow"
