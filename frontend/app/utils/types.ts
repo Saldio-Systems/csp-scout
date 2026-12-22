@@ -87,6 +87,22 @@ export interface Issue {
   /** null: not scored. Reasons are `signal` or `signal:value` (ADR 0029). */
   risk_level?: Risk | null; risk_reasons?: string[]
 }
+/** `GET /api/issues/{id}`. */
+export interface IssueDetail {
+  issue: Issue
+  history: { t: string; count: number }[]
+  pages: { value: string; count: number }[]
+  browsers: { value: string; count: number }[]
+  envs: { value: string; count: number }[]
+  releases: { value: string; count: number }[]
+  samples: { id: number; received_at: string; document_path: string; blocked_uri: string; sample: string | null; browser_version: string; os: string; env: string; release: string; line_no: number | null }[]
+  comments: { id: number; body: string; created_at: string; author: string | null }[]
+  latest_event: StoredEvent | null
+  tags: TagCount[]
+  /** Feedback: the issue of the error it was sent about, while that event is kept. */
+  associated_issue_id: number | null
+  suspect_commits?: SuspectCommit[]
+}
 /** Live stream payload for `issue.new` / `issue.regressed`. */
 export interface LiveIssue { id: number; project_id: number; report_type: ReportType; title: string; culprit: string; level: Level }
 /** Ownership rules of a project (ADR 0032). */

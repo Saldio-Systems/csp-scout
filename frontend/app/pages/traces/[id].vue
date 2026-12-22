@@ -87,6 +87,7 @@ async function openLogs() {
             <div><dt class="inline text-muted">{{ t('logs.trace') }}: </dt><dd class="mono inline">{{ id }}</dd></div>
           </dl>
           <div class="mt-3 flex flex-wrap gap-2">
+            <CopyLlm size="xs" :text="() => tracePrompt(id, data!)" />
             <UButton v-if="data.logs" :label="t('trace.logs', { n: num(data.logs) })" icon="i-lucide-logs" size="xs" color="neutral" variant="subtle" @click="openLogs" />
           </div>
           <UAlert v-if="data.truncated" class="mt-3" color="warning" variant="subtle" icon="i-lucide-triangle-alert" :title="t('trace.truncated', { n: num(data.spans.length) })" />

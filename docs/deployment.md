@@ -277,7 +277,7 @@ Take a backup first. Then pull or build the new images (or set the new tag in Ku
 
 ### Suspect commits (migration `0016_release_commits.sql`)
 
-Nothing to do. The migration runs on start; it adds the table `release_commits` and the column `api_tokens.scopes`. There are no new environment variables. Existing upload tokens keep only the right to upload source maps. To send commits, create a new token with the right `releases:write` under *Settings → Upload tokens*.
+Nothing to do. The migration runs on start; it adds the table `release_commits` and the column `api_tokens.scopes`. There are no new environment variables. Existing upload tokens keep only the scope `uploads:write`. To send commits, create a new token with the scope `releases:write` under *Settings → Upload tokens*.
 
 ### Ownership rules (migration `0015_ownership_rules.sql`)
 
