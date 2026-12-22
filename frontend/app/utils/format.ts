@@ -75,6 +75,20 @@ export const LOG_LEVEL: Record<string, { label: string; color: 'error' | 'warnin
   fatal: { label: t('level.fatal'), color: 'error', chart: '#9f1239' },
 }
 
+export const RISK: Record<string, { label: string; color: 'error' | 'warning' | 'neutral' }> = {
+  high: { label: t('risk.high'), color: 'error' },
+  medium: { label: t('risk.medium'), color: 'warning' },
+  low: { label: t('risk.low'), color: 'neutral' },
+}
+
+const RISK_REASONS = ['lookalike', 'exfil-sample', 'new-host', 'sensitive-page', 'suspicious-tld', 'suspicious-code', 'own-host', 'allowed-host']
+
+/** A stored reason (`signal` or `signal:value`) in words; one this UI does not know as it is. */
+export function riskReason(reason: string): string {
+  const [signal = '', ...value] = reason.split(':')
+  return RISK_REASONS.includes(signal) ? t(`risk.reasons.${signal}`, { value: value.join(':') }) : reason
+}
+
 export const PRIORITY: Record<string, string> = {
   high: t('priority.high'), medium: t('priority.medium'), low: t('priority.low'),
 }

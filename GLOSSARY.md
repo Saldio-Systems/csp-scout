@@ -51,3 +51,21 @@ _Avoid_: dry run, audit mode
 **Campaign**:
 The marketing link a visitor followed to the page of a report, named by the `utm_*` parameters of the page URL (source, medium, campaign, term, content). Not a property of the visitor.
 _Avoid_: referrer (the page the visitor came from)
+
+## Issues
+
+**Risk**:
+How likely an issue is an attack rather than a misconfiguration (high, medium, low), derived automatically from its signals. Issue types without a blocked script or host have no risk.
+_Avoid_: priority (what the team decides to handle first), severity (of a finding or an alert rule), score
+
+**Signal**:
+One observed fact about an issue that raises or lowers its risk, shown to the user as a reason.
+_Avoid_: finding (a weakness of a policy), indicator
+
+**Lookalike host**:
+A blocked host whose registrable domain imitates one of the site's own domains or a domain its policy allows. Sharing only a generic word such as `cdn` does not make a lookalike.
+_Avoid_: phishing domain, typosquat
+
+**Sensitive page**:
+A page where visitors enter credentials, payment or account data, named by path words an admin sets per project.
+_Avoid_: critical page, protected page

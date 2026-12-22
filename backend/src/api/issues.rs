@@ -5,6 +5,7 @@
 use super::{ApiError, ApiResult, audit};
 use crate::AppState;
 use crate::auth::{Auth, Role};
+use crate::risk;
 use crate::sentry::feedback::screenshot_key;
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -46,9 +47,12 @@ pub struct ListReq {
     report_type: Option<String>,
     #[serde(default)]
     level: Vec<String>,
+    /// Of `risk::LEVELS` (ADR 0029); all issues when empty.
+    #[serde(default)]
+    risk: Vec<String>,
     #[serde(default)]
     assigned_to_me: bool,
-    /// last_seen (default), first_seen, count
+    /// last_seen (default), first_seen, count, risk
     #[serde(default)]
     sort: String,
     #[serde(default)]
@@ -101,6 +105,9 @@ pub struct IssueRow {
     archived_until_count: Option<i64>,
     first_release: String,
     last_release: String,
+    /// None: not scored (ADR 0029).
+    risk_level: Option<String>,
+    risk_reasons: Vec<String>,
     #[sqlx(skip)]
     reporters: i64,
 }
@@ -108,7 +115,8 @@ pub struct IssueRow {
 const COLUMNS: &str = "id, project_id, report_type, title, culprit, level, platform, priority,
     assignee_id, directive, blocked_kind, blocked_host, document_host, source_file, status,
     first_seen, last_seen, report_count, resolved_at, resolved_next_release, resolved_in_release,
-    regressed_at, archived_at, archived_until, archived_until_count, first_release, last_release";
+    regressed_at, archived_at, archived_until, archived_until_count, first_release, last_release,
+    risk_level, risk_reasons";
 
 /// Distinct visitors (CSP, HyperLogLog in Valkey) or distinct users (Sentry events, `user.id` HMAC).
 async fn reporter_counts(s: &AppState, rows: &[(i64, bool)]) -> ApiResult<HashMap<i64, i64>> {
@@ -204,6 +212,14 @@ pub async fn list(
         }
         q.push(")");
     }
+    let risk: Vec<String> = r
+        .risk
+        .into_iter()
+        .filter(|l| risk::LEVELS.contains(&l.as_str()))
+        .collect();
+    if !risk.is_empty() {
+        q.push(" AND risk_level = ANY(").push_bind(risk).push(")");
+    }
     if r.assigned_to_me {
         q.push(" AND assignee_id = ").push_bind(auth.user_id);
     }
@@ -231,6 +247,10 @@ pub async fn list(
     q.push(match r.sort.as_str() {
         "first_seen" => " ORDER BY first_seen DESC, id DESC",
         "count" => " ORDER BY report_count DESC, id DESC",
+        // No risk sorts last: ascending order puts NULL at the end.
+        "risk" => {
+            " ORDER BY array_position(ARRAY['high', 'medium', 'low'], risk_level), last_seen DESC, id DESC"
+        }
         _ => " ORDER BY last_seen DESC, id DESC",
     });
     q.push(" LIMIT ").push_bind(r.limit.clamp(1, 200));
@@ -737,12 +757,22 @@ pub async fn merge(
     }
     let mut tx = s.db.begin().await?;
     let mut q = QueryBuilder::<Postgres>::new(
-        "SELECT id, project_id, report_type, first_seen, last_seen, report_count FROM issues",
+        "SELECT id, project_id, report_type, first_seen, last_seen, report_count, risk_level,
+         risk_reasons FROM issues",
     );
     let all: Vec<i64> = sources.iter().copied().chain([id]).collect();
     push_ids(&mut q, &all);
     q.push(" ORDER BY id FOR UPDATE");
-    type Row = (i64, i64, String, DateTime<Utc>, DateTime<Utc>, i64);
+    type Row = (
+        i64,
+        i64,
+        String,
+        DateTime<Utc>,
+        DateTime<Utc>,
+        i64,
+        Option<String>,
+        Vec<String>,
+    );
     let rows: Vec<Row> = q.build_query_as().fetch_all(&mut *tx).await?;
     let target = rows
         .iter()
@@ -759,6 +789,18 @@ pub async fn merge(
     let first = rows.iter().map(|r| r.3).min().unwrap_or(target.3);
     let last = rows.iter().map(|r| r.4).max().unwrap_or(target.4);
     let count: i64 = rows.iter().map(|r| r.5).sum();
+    // Highest risk and the reasons of all (ADR 0029); the target's own come first.
+    let risk_level = rows.iter().fold(None, |max, r| match r.6.as_deref() {
+        Some(l) => Some(risk::higher(max, l)),
+        None => max,
+    });
+    let scored: Vec<&[String]> = [target]
+        .into_iter()
+        .chain(rows.iter().filter(|r| r.0 != id))
+        .filter(|r| r.6.is_some())
+        .map(|r| r.7.as_slice())
+        .collect();
+    let risk_reasons = risk::merge(&scored);
     let run = |sql: &'static str| {
         let mut q = QueryBuilder::<Postgres>::new(sql);
         q.push_bind(id);
@@ -787,12 +829,15 @@ pub async fn merge(
         run(sql).build().execute(&mut *tx).await?;
     }
     sqlx::query(
-        "UPDATE issues SET first_seen = $2, last_seen = $3, report_count = $4 WHERE id = $1",
+        "UPDATE issues SET first_seen = $2, last_seen = $3, report_count = $4, risk_level = $5,
+         risk_reasons = $6 WHERE id = $1",
     )
     .bind(id)
     .bind(first)
     .bind(last)
     .bind(count)
+    .bind(risk_level)
+    .bind(&risk_reasons)
     .execute(&mut *tx)
     .await?;
     let mut q = QueryBuilder::<Postgres>::new("DELETE FROM issues");

@@ -189,7 +189,7 @@ Set `COOKIE_SECURE=false` only when the UI is reached over plain HTTP on a host 
 - **Dashboard:** KPIs compared with the previous period, and a timeline by directive with anomaly markers (hours far above the 7-day mean) and markers where a new policy was first seen. Further panels show blocked hosts, newly seen hosts and scripts, the type of violation, affected pages and source files, browser, device, environment and a weekly pattern. Newly seen hosts are the most common sign of injected code. Click a value to filter by it; drag across the timeline to select a time range.
 - **Filters:** field → operator → values from a pick list with counts, so you never have to type strings. Filters are part of the URL and can be shared. Noise (browser extensions and registered noise hosts) is hidden by default.
 - **Explorer:** every report, with live insertion and a detail view (script sample, policy, raw JSON). Export to CSV or JSON. Saved views can be private or shared, and favorites appear in the sidebar.
-- **Issues:** identical violations are grouped. You get triage status, regression detection (resolved and seen again), comments and bulk actions.
+- **Issues:** identical violations are grouped. You get triage status, regression detection (resolved and seen again), comments and bulk actions. CSP and integrity issues also get a **risk** (high, medium, low) with its reasons: lookalike hosts, code that sends data out, new hosts, sensitive pages, suspicious top-level domains. Sort or filter by it to see likely attacks first; admins set the words for sensitive pages under *Settings → Projects*.
 - **Policies:** every distinct CSP your reports carried, checked for weaknesses (`'unsafe-inline'` without nonce or hash, broad or bypassable script sources, missing `object-src`, `base-uri`, `frame-ancestors` and more), with a history, a diff between two policies and the pages that still run report-only. New policies show as markers on the dashboard timeline.
 - **Live:** new reports appear within 1–3 s. New issues and regressions show up as notifications.
 - **Search:** `Ctrl+K` / `⌘K` opens the command palette (pages, views, open issues).
@@ -202,6 +202,7 @@ CSP Scout sends a message when something matters. An admin adds **integrations**
 |---|---|
 | New issue | a violation is seen for the first time in the project |
 | Regressed issue | a resolved issue fires again |
+| High-risk issue | the risk of an issue reaches *high* for the first time; not for archived issues |
 | New blocked host | a blocked host appears for the first time in the project |
 | Threshold | more than N reports match the filter within W minutes; one message when it starts, one when it ends |
 | Volume anomaly | an hour has far more reports than the same hour on the previous 7 days; checked once per hour |
@@ -263,10 +264,10 @@ How to run CSP Scout in production, with Compose on a server, without containers
 ## Load and demo data
 
 ```sh
-python scripts/loadgen/loadgen.py --url http://localhost:8080 --key <ingest key> --rate 20 --duration 300 --skimmer --spike 20
+python scripts/loadgen/loadgen.py --url http://localhost:8080 --key <ingest key> --rate 20 --duration 300 --skimmer --xss --spike 20
 ```
 
-The generator sends a realistic mix: analytics and font hosts, inline code, eval, browser extensions (noise), report-only and enforce, legacy and Reporting API formats, several browsers and devices, and an occasional new origin. `--skimmer` simulates a card skimmer on checkout pages, `--spike` a burst every minute. It needs only the Python standard library.
+The generator sends a realistic mix: analytics and font hosts, inline code, eval, browser extensions (noise), report-only and enforce, legacy and Reporting API formats, several browsers and devices, and an occasional new origin. `--skimmer` simulates a card skimmer on checkout pages, `--xss` an XSS probe on the search page, `--spike` a burst every minute. It needs only the Python standard library.
 
 ### Load test
 

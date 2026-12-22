@@ -18,6 +18,7 @@ pub struct ProjectRow {
     slug: String,
     name: String,
     allowed_hosts: Vec<String>,
+    sensitive_paths: Vec<String>,
     privacy_level: String,
     created_at: DateTime<Utc>,
     archived_at: Option<DateTime<Utc>>,
@@ -36,7 +37,7 @@ pub struct KeyRow {
 /// Every role sees the projects (project switcher); only admins see the ingest keys.
 pub async fn list_projects(State(s): State<AppState>, auth: Auth) -> ApiResult<Json<Value>> {
     let projects: Vec<ProjectRow> = sqlx::query_as(
-        "SELECT id, slug, name, allowed_hosts, privacy_level, created_at, archived_at FROM projects ORDER BY archived_at NULLS FIRST, name",
+        "SELECT id, slug, name, allowed_hosts, sensitive_paths, privacy_level, created_at, archived_at FROM projects ORDER BY archived_at NULLS FIRST, name",
     )
     .fetch_all(&s.db)
     .await?;
@@ -131,10 +132,29 @@ pub async fn create_project(
     Ok(Json(json!({ "id": id, "key": key })))
 }
 
+/// Words in page paths (ADR 0029). Paths are split at everything but letters and digits.
+fn check_paths(words: &[String]) -> ApiResult<Vec<String>> {
+    if words.len() > 50 {
+        return Err(ApiError::bad_request("at most 50 sensitive path words"));
+    }
+    words
+        .iter()
+        .map(|w| w.trim().to_ascii_lowercase())
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let ok = w.len() <= 40 && w.bytes().all(|b| b.is_ascii_alphanumeric());
+            ok.then_some(w.clone()).ok_or_else(|| {
+                ApiError::bad_request(format!("invalid path word {w}: a-z and 0-9, max. 40"))
+            })
+        })
+        .collect()
+}
+
 #[derive(Deserialize)]
 pub struct ProjectUpdate {
     name: Option<String>,
     allowed_hosts: Option<Vec<String>>,
+    sensitive_paths: Option<Vec<String>>,
     archived: Option<bool>,
     privacy_level: Option<String>,
 }
@@ -147,6 +167,7 @@ pub async fn update_project(
 ) -> ApiResult<StatusCode> {
     auth.require(Role::Admin)?;
     let hosts = b.allowed_hosts.as_deref().map(check_hosts).transpose()?;
+    let paths = b.sensitive_paths.as_deref().map(check_paths).transpose()?;
     let name = b
         .name
         .as_deref()
@@ -161,7 +182,8 @@ pub async fn update_project(
     let n = sqlx::query(
         "UPDATE projects SET name = COALESCE($2, name), allowed_hosts = COALESCE($3, allowed_hosts),
            archived_at = CASE WHEN $4 IS NULL THEN archived_at WHEN $4 THEN COALESCE(archived_at, now()) ELSE NULL END,
-           privacy_level = COALESCE($5, privacy_level)
+           privacy_level = COALESCE($5, privacy_level),
+           sensitive_paths = COALESCE($6, sensitive_paths)
          WHERE id = $1",
     )
     .bind(id)
@@ -169,6 +191,7 @@ pub async fn update_project(
     .bind(&hosts)
     .bind(b.archived)
     .bind(&b.privacy_level)
+    .bind(&paths)
     .execute(&s.db)
     .await?
     .rows_affected();
@@ -181,7 +204,7 @@ pub async fn update_project(
         auth.user_id,
         "project.update",
         id,
-        json!({ "name": name, "allowed_hosts": hosts, "archived": b.archived, "privacy_level": b.privacy_level }),
+        json!({ "name": name, "allowed_hosts": hosts, "sensitive_paths": paths, "archived": b.archived, "privacy_level": b.privacy_level }),
     )
     .await;
     Ok(StatusCode::NO_CONTENT)

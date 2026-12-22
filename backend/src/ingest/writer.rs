@@ -3,11 +3,12 @@
 //! Then announces the batch on Valkey for the live view.
 
 use super::Violation;
-use chrono::{DateTime, Utc};
+use crate::risk;
+use chrono::{DateTime, TimeDelta, Utc};
 use redis::aio::ConnectionManager;
 use serde::Serialize;
 use sqlx::{PgPool, Postgres, QueryBuilder, Transaction};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -18,6 +19,10 @@ pub const FLUSH_EVERY: Duration = Duration::from_millis(250);
 pub const CHANNEL: &str = "cspscout:ingest";
 /// Rows per statement; 35 columns x 1000 stays below the 65535-parameter limit.
 const CHUNK: usize = 1000;
+/// How long a blocked host counts as new in the risk of its issues.
+const NEW_HOST_AGE: TimeDelta = TimeDelta::hours(24);
+/// Policies read per issue and batch to score its risk.
+const MAX_POLICIES: usize = 10;
 
 #[derive(Serialize, Default, Debug)]
 pub struct Summary {
@@ -26,6 +31,9 @@ pub struct Summary {
     pub new_issues: Vec<NewIssue>,
     /// Resolved issues that fired again in this batch.
     pub regressed_issues: Vec<NewIssue>,
+    /// Issues whose risk reached `high` in this batch (ADR 0029), for the outbox.
+    #[serde(skip)]
+    pub high_risk_issues: Vec<NewIssue>,
     /// Sentry logs written per project id, for the live tail.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub logs: BTreeMap<i64, u64>,
@@ -148,13 +156,24 @@ pub async fn flush(db: &PgPool, batch: &[Violation]) -> Result<Summary, sqlx::Er
         .iter()
         .map(|v| (v.project_id, v.fingerprint.as_slice()));
     let alias = aliases(&mut tx, keys).await?;
-    let issue_ids = upsert_issues(&mut tx, batch, &alias, &releases, &mut summary).await?;
+    let mut scored = HashMap::new();
+    let issue_ids =
+        upsert_issues(&mut tx, batch, &alias, &releases, &mut summary, &mut scored).await?;
     insert_reports(&mut tx, batch, &issue_ids).await?;
     upsert_rollup(&mut tx, "rollup_minute", 60, batch).await?;
     upsert_rollup(&mut tx, "rollup_hour", 3600, batch).await?;
-    let new_hosts = upsert_dim_values(&mut tx, batch).await?;
+    let hosts = upsert_dim_values(&mut tx, batch).await?;
+    score_issues(
+        &mut tx,
+        batch,
+        &issue_ids,
+        scored,
+        &hosts.recent,
+        &mut summary,
+    )
+    .await?;
     upsert_policies(&mut tx, batch).await?;
-    insert_alert_events(&mut tx, &summary, &new_hosts).await?;
+    insert_alert_events(&mut tx, &summary, &hosts.new).await?;
     tx.commit().await?;
     for v in batch {
         *summary.reports.entry(v.project_id).or_default() += 1;
@@ -172,11 +191,13 @@ pub struct Upserted {
     pub report_count: i64,
     #[sqlx(flatten)]
     pub state: IssueState,
+    pub risk_level: Option<String>,
+    pub risk_reasons: Vec<String>,
 }
 
 pub const RETURNING: &str =
     " RETURNING id, project_id, fingerprint, report_count, status, resolved_at,
-    resolved_next_release, archived_until, archived_until_count";
+    resolved_next_release, archived_until, archived_until_count, risk_level, risk_reasons";
 
 #[derive(sqlx::FromRow, Debug, Clone, Default)]
 pub struct IssueState {
@@ -369,6 +390,7 @@ async fn upsert_issues(
     alias: &HashMap<(i64, Vec<u8>), Vec<u8>>,
     releases: &HashMap<(i64, String), DateTime<Utc>>,
     summary: &mut Summary,
+    scored: &mut HashMap<i64, Scored>,
 ) -> Result<HashMap<(i64, Vec<u8>), i64>, sqlx::Error> {
     // A merged fingerprint counts for the issue it was merged into.
     let target = |v: &Violation| -> Vec<u8> {
@@ -437,10 +459,20 @@ async fn upsert_issues(
                 culprit: v.document_host.clone(),
                 level: "warning".into(),
             };
+            let regresses = regresses(&u.state, u.report_count, a.last, newest.get(&key).copied());
+            scored.insert(
+                u.id,
+                Scored {
+                    issue: issue.clone(),
+                    level: u.risk_level,
+                    reasons: u.risk_reasons,
+                    archived: u.state.status == "archived" && !regresses,
+                },
+            );
             // The row holds exactly this batch's count only if the batch created it.
             if u.report_count == a.count {
                 summary.new_issues.push(issue);
-            } else if regresses(&u.state, u.report_count, a.last, newest.get(&key).copied()) {
+            } else if regresses {
                 regressed.push(u.id);
                 latest = latest.max(Some(a.last));
                 summary.regressed_issues.push(issue);
@@ -458,6 +490,125 @@ async fn upsert_issues(
         }
     }
     Ok(ids)
+}
+
+/// The risk of an issue as stored before this batch.
+struct Scored {
+    issue: NewIssue,
+    level: Option<String>,
+    reasons: Vec<String>,
+    archived: bool,
+}
+
+/// Adds the signals of this batch to its issues (ADR 0029). The level never goes down.
+async fn score_issues(
+    tx: &mut Transaction<'_, Postgres>,
+    batch: &[Violation],
+    issue_ids: &HashMap<(i64, Vec<u8>), i64>,
+    mut scored: HashMap<i64, Scored>,
+    recent_hosts: &HashSet<(i64, String)>,
+    summary: &mut Summary,
+) -> Result<(), sqlx::Error> {
+    // Grouped by fingerprint, not issue: merged issues can have different hosts.
+    let mut groups: BTreeMap<(i64, &[u8]), Vec<&Violation>> = BTreeMap::new();
+    for v in batch.iter().filter(|v| risk::applies(v)) {
+        groups
+            .entry((v.project_id, &v.fingerprint))
+            .or_default()
+            .push(v);
+    }
+    if groups.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<i64> = groups
+        .keys()
+        .map(|k| k.0)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let projects: HashMap<i64, (Vec<String>, Vec<String>)> = sqlx::query_as(
+        "SELECT id, allowed_hosts, sensitive_paths FROM projects WHERE id = ANY($1)",
+    )
+    .bind(ids)
+    .fetch_all(&mut **tx)
+    .await?
+    .into_iter()
+    .map(|(id, hosts, paths)| (id, (hosts, paths)))
+    .collect();
+    let mut found: BTreeMap<i64, Vec<String>> = BTreeMap::new();
+    // Issues with a report that does not confirm that its policy allows the host.
+    let mut not_allowed = HashSet::new();
+    for ((project, fp), reports) in groups {
+        let Some(id) = issue_ids.get(&(project, fp.to_vec())) else {
+            continue;
+        };
+        let Some((allowed_hosts, sensitive_paths)) = projects.get(&project) else {
+            continue;
+        };
+        let out = found.entry(*id).or_default();
+        let first = reports[0];
+        // One report per policy, because the policy can be forged.
+        let mut policies = BTreeSet::new();
+        let per_policy = reports
+            .iter()
+            .filter(|v| policies.insert(v.policy.as_ref().map(|p| &p.0)))
+            .take(MAX_POLICIES + 1);
+        for (n, v) in per_policy.enumerate() {
+            // Policies past the limit are not read, so none of them may confirm the host.
+            if n == MAX_POLICIES {
+                not_allowed.insert(*id);
+                break;
+            }
+            let host = risk::host_signals(v, allowed_hosts);
+            let has = |signal: &str| host.iter().any(|s| s == signal);
+            if !has(risk::ALLOWED_HOST) && !has(risk::OWN_HOST) {
+                not_allowed.insert(*id);
+            }
+            if !has(risk::OWN_HOST) && recent_hosts.contains(&(project, first.blocked_host.clone()))
+            {
+                out.push(risk::NEW_HOST.into());
+            }
+            out.extend(host);
+        }
+        out.extend(
+            reports
+                .iter()
+                .flat_map(|v| risk::report_signals(v, sensitive_paths)),
+        );
+    }
+    let mut changed: Vec<(i64, String, Vec<String>)> = vec![];
+    for (id, signals) in found {
+        let Some(s) = scored.remove(&id) else {
+            continue;
+        };
+        let mut reasons = s.reasons.clone();
+        for signal in signals {
+            risk::add(&mut reasons, signal, s.level.is_some());
+        }
+        // One real report is enough to undo a policy that was forged before it.
+        if not_allowed.contains(&id) {
+            reasons.retain(|r| r != risk::ALLOWED_HOST);
+        }
+        let level = risk::higher(s.level.as_deref(), risk::level(&reasons)).to_owned();
+        if s.level.as_ref() == Some(&level) && s.reasons == reasons {
+            continue;
+        }
+        if level == "high" && s.level.as_deref() != Some("high") && !s.archived {
+            summary.high_risk_issues.push(s.issue);
+        }
+        changed.push((id, level, reasons));
+    }
+    for chunk in changed.chunks(CHUNK) {
+        let mut q = QueryBuilder::<Postgres>::new(
+            "UPDATE issues SET risk_level = r.level, risk_reasons = r.reasons FROM (",
+        );
+        q.push_values(chunk, |mut b, (id, level, reasons)| {
+            b.push_bind(*id).push_bind(level).push_bind(reasons);
+        });
+        q.push(") AS r (id, level, reasons) WHERE issues.id = r.id");
+        q.build().execute(&mut **tx).await?;
+    }
+    Ok(())
 }
 
 async fn insert_reports(
@@ -573,11 +724,19 @@ async fn upsert_rollup(
     Ok(())
 }
 
-/// Returns the blocked hosts this batch saw first, per project: (project, host).
+/// Blocked hosts of a batch as (project, host).
+#[derive(Default)]
+struct Hosts {
+    /// This batch saw them first.
+    new: Vec<(i64, String)>,
+    /// First seen less than `NEW_HOST_AGE` ago.
+    recent: HashSet<(i64, String)>,
+}
+
 async fn upsert_dim_values(
     tx: &mut Transaction<'_, Postgres>,
     batch: &[Violation],
-) -> Result<Vec<(i64, String)>, sqlx::Error> {
+) -> Result<Hosts, sqlx::Error> {
     let rows = aggregate(batch, |v| {
         [
             ("report_type", v.report_type),
@@ -603,7 +762,7 @@ async fn upsert_dim_values(
         .filter(|(_, value)| !value.is_empty())
         .map(move |(field, value)| (v.project_id, field, value))
     });
-    let mut new_hosts = vec![];
+    let mut hosts = Hosts::default();
     for chunk in rows.chunks(CHUNK) {
         let mut q = QueryBuilder::<Postgres>::new(
             "INSERT INTO dim_values (project_id, field, value, first_seen, last_seen, report_count) ",
@@ -621,24 +780,29 @@ async fn upsert_dim_values(
                 first_seen = LEAST(dim_values.first_seen, EXCLUDED.first_seen),
                 last_seen = GREATEST(dim_values.last_seen, EXCLUDED.last_seen),
                 report_count = dim_values.report_count + EXCLUDED.report_count
-              RETURNING project_id, field, value, report_count",
+              RETURNING project_id, field, value, report_count, first_seen",
         );
-        let returned: Vec<(i64, String, String, i64)> =
+        let returned: Vec<(i64, String, String, i64, DateTime<Utc>)> =
             q.build_query_as().fetch_all(&mut **tx).await?;
         // As for issues: the row holds exactly this batch's count only if the batch created it.
-        for (project_id, field, value, total) in returned {
+        for (project_id, field, value, total, first_seen) in returned {
             if field != "blocked_host" {
                 continue;
             }
             let key = (project_id, "blocked_host", value.as_str());
-            if let Ok(i) = chunk.binary_search_by(|(k, _, _)| k.cmp(&key))
-                && chunk[i].2.count == total
-            {
-                new_hosts.push((project_id, value));
+            let Ok(i) = chunk.binary_search_by(|(k, _, _)| k.cmp(&key)) else {
+                continue;
+            };
+            let a = &chunk[i].2;
+            if a.last - first_seen < NEW_HOST_AGE {
+                hosts.recent.insert((project_id, value.clone()));
+            }
+            if a.count == total {
+                hosts.new.push((project_id, value));
             }
         }
     }
-    Ok(new_hosts)
+    Ok(hosts)
 }
 
 /// Outbox for alerting (ADR 0010): written in the batch transaction, so an event is stored
@@ -652,7 +816,13 @@ pub async fn insert_alert_events(
         summary
             .regressed_issues
             .iter()
-            .map(|i| ("issue.regressed", i)),
+            .map(|i| ("issue.regressed", i))
+            .chain(
+                summary
+                    .high_risk_issues
+                    .iter()
+                    .map(|i| ("issue.high_risk", i)),
+            ),
     );
     let rows: Vec<(i64, &str, Option<i64>, Option<&str>)> = issues
         .map(|(kind, i)| (i.project_id, kind, Some(i.id), None))

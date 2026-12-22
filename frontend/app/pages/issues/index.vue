@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import type { DropdownMenuItem, TableColumn } from '@nuxt/ui'
-import type { Issue, IssueStatus, Level, ReportType } from '~/utils/types'
+import type { Issue, IssueStatus, Level, ReportType, Risk } from '~/utils/types'
 
 useHead({ title: `${t('nav.issues')} · CSPScout` })
 const StatusBadge = resolveComponent('StatusBadge')
+const RiskBadge = resolveComponent('RiskBadge')
 const UCheckbox = resolveComponent('UCheckbox')
 const UBadge = resolveComponent('UBadge')
 const { state, tick } = useScope()
@@ -26,14 +27,16 @@ const tab = computed({
   get: () => (TABS.some((t) => t.value === route.query.tab) ? (route.query.tab as string) : 'open'),
   set: (v) => router.replace({ query: { ...route.query, tab: v === 'open' ? undefined : v } }),
 })
-const sort = ref<'last_seen' | 'first_seen' | 'count'>('last_seen')
+const sort = ref<'last_seen' | 'first_seen' | 'count' | 'risk'>('last_seen')
 const q = ref('')
 const hideNoise = ref(true)
 const reportType = ref<ReportType | 'all'>('all')
 const level = ref<Level | 'all'>('all')
+const risk = ref<Risk | 'all'>('all')
 const onlyMine = ref(false)
 const typeItems = [{ label: t('issues.allTypes'), value: 'all' }, ...REPORT_TYPES.map((value) => ({ label: t(`reportType.${value}`), value }))]
 const levelItems = [{ label: t('issues.allLevels'), value: 'all' }, ...Object.entries(LEVEL).map(([value, l]) => ({ label: l.label, value }))]
+const riskItems = [{ label: t('issues.allRisks'), value: 'all' }, ...Object.entries(RISK).map(([value, r]) => ({ label: r.label, value }))]
 const PAGE = 50
 const page = ref(0)
 
@@ -54,7 +57,7 @@ async function load() {
         project: state.value.project, status: TABS.find((t) => t.value === tab.value)!.statuses, sort: sort.value,
         q: q.value || undefined, hide_noise: hideNoise.value, limit: PAGE, offset: page.value * PAGE,
         report_type: reportType.value === 'all' ? undefined : reportType.value,
-        level: level.value === 'all' ? [] : [level.value], assigned_to_me: onlyMine.value,
+        level: level.value === 'all' ? [] : [level.value], risk: risk.value === 'all' ? [] : [risk.value], assigned_to_me: onlyMine.value,
       },
     })
     if (mine !== seq) return
@@ -72,7 +75,7 @@ watch(q, () => {
   clearTimeout(debounce)
   debounce = setTimeout(() => { page.value = 0; load() }, 250)
 })
-watch([tab, sort, hideNoise, reportType, level, onlyMine, () => state.value.project], () => { page.value = 0; selected.value = new Set(); load() })
+watch([tab, sort, hideNoise, reportType, level, risk, onlyMine, () => state.value.project], () => { page.value = 0; selected.value = new Set(); load() })
 watch([page, tick], load, { immediate: true })
 onLive('issue.new', load)
 onLive('issue.regressed', load)
@@ -128,6 +131,7 @@ const columns = computed<TableColumn<Issue>[]>(() => [
         : row.original.culprit),
     ]),
   },
+  { accessorKey: 'risk_level', header: t('issues.risk'), cell: ({ row }) => h(RiskBadge, { level: row.original.risk_level, reasons: row.original.risk_reasons }) },
   { accessorKey: 'report_count', header: t('issues.count'), cell: ({ row }) => h('span', { class: 'tabular' }, short(row.original.report_count)) },
   { accessorKey: 'reporters', header: t('issues.visitors'), cell: ({ row }) => h('span', { class: 'tabular text-muted' }, short(row.original.reporters)) },
   { accessorKey: 'first_seen', header: t('issues.first'), cell: ({ row }) => h('span', { class: 'whitespace-nowrap text-muted', title: dateTime(row.original.first_seen) }, ago(row.original.first_seen)) },
@@ -149,9 +153,10 @@ const columns = computed<TableColumn<Issue>[]>(() => [
     <template #body>
       <div class="flex flex-wrap items-center gap-2">
         <UInput v-model="q" icon="i-lucide-search" :placeholder="t('issues.searchPlaceholder')" class="w-72" spellcheck="false" :aria-label="t('issues.search')" />
-        <USelect v-model="sort" :items="[{ label: t('issues.lastSeen'), value: 'last_seen' }, { label: t('issues.firstSeen'), value: 'first_seen' }, { label: t('issues.mostReports'), value: 'count' }]" class="w-44" :aria-label="t('issues.sort')" />
+        <USelect v-model="sort" :items="[{ label: t('issues.lastSeen'), value: 'last_seen' }, { label: t('issues.firstSeen'), value: 'first_seen' }, { label: t('issues.mostReports'), value: 'count' }, { label: t('issues.highestRisk'), value: 'risk' }]" class="w-44" :aria-label="t('issues.sort')" />
         <USelect v-model="reportType" :items="typeItems" class="w-44" :aria-label="t('issues.type')" />
         <USelect v-model="level" :items="levelItems" class="w-36" :aria-label="t('issues.level')" />
+        <USelect v-model="risk" :items="riskItems" class="w-36" :aria-label="t('issues.risk')" />
         <USwitch v-model="onlyMine" :label="t('issues.assignedToMe')" size="sm" />
         <USwitch v-model="hideNoise" :label="t('issues.hideExtensions')" :disabled="isSentry(reportType)" size="sm" />
         <div v-if="selected.size" class="ml-auto flex items-center gap-2">

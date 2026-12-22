@@ -1,13 +1,13 @@
 import type { AlertTrigger, Cond, FieldDef } from '~/utils/types'
 
-export const TRIGGERS: AlertTrigger[] = ['issue.new', 'issue.regressed', 'host.new', 'threshold', 'anomaly']
+export const TRIGGERS: AlertTrigger[] = ['issue.new', 'issue.regressed', 'issue.high_risk', 'host.new', 'threshold', 'anomaly']
 export const isEventTrigger = (tr: AlertTrigger) => tr !== 'threshold' && tr !== 'anomaly'
 
 const ISSUE_FIELDS = ['directive', 'blocked_kind', 'blocked_host', 'document_host', 'source_file', 'report_type', 'level']
 
 /** Fields a rule with this trigger may filter on, as the backend checks it; undefined: all. */
 export function ruleFields(trigger: AlertTrigger, fields: FieldDef[]): string[] | undefined {
-  if (trigger === 'issue.new' || trigger === 'issue.regressed') return ISSUE_FIELDS
+  if (trigger.startsWith('issue.')) return ISSUE_FIELDS
   if (trigger === 'host.new') return ['blocked_host']
   if (trigger === 'anomaly') return fields.filter((f) => f.rollup).map((f) => f.name)
   return undefined

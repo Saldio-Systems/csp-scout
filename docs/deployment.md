@@ -275,6 +275,15 @@ Valkey holds only login locks, rate limits and caches, so it needs no backup. Se
 
 Take a backup first. Then pull or build the new images (or set the new tag in Kustomize) and restart. Migrations run automatically on startup and only move forward.
 
+### Issue risk (migration `0012_issue_risk.sql`)
+
+Nothing to do. The migration runs on start and only adds to the schema: `risk_level` and `risk_reasons` on `issues`, `sensitive_paths` on `projects`, and the alert trigger `issue.high_risk`. There are no new environment variables, and existing alert rules, webhooks and API clients keep working.
+
+- Existing issues show no risk until their next report arrives.
+- Every project starts with the sensitive page words `checkout`, `payment`, `login`, `account`, `kasse`, `zahlung`, `anmelden` and `konto`. An admin can change them under *Settings → Projects*.
+- Nobody gets new alerts unless they add a rule with the trigger *High-risk issue*.
+- To go back to an older version, restore the backup you took before the upgrade.
+
 ### PostgreSQL 18 to 19 (CSP Scout 0.5.1)
 
 Compose and the in-cluster database now run `postgres:19-alpine`. PostgreSQL 19 does not start on a data directory written by 18; it stops with `database files are incompatible with server`. Move the data with a dump before you upgrade. An external PostgreSQL 18 server keeps working; nothing to do there.

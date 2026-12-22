@@ -12,7 +12,7 @@ export interface FieldDef {
 }
 
 export interface Project {
-  id: number; slug: string; name: string; allowed_hosts: string[]; privacy_level: 'strict' | 'identified'
+  id: number; slug: string; name: string; allowed_hosts: string[]; sensitive_paths: string[]; privacy_level: 'strict' | 'identified'
   created_at: string; archived_at: string | null
 }
 export interface ApiToken {
@@ -61,6 +61,7 @@ export type IssueStatus = 'new' | 'investigating' | 'resolved' | 'archived' | 'r
 export type ReportType = 'csp' | 'integrity' | 'coep' | 'coop' | 'permissions-policy' | 'error' | 'feedback'
 export type Level = 'fatal' | 'error' | 'warning' | 'info' | 'debug'
 export type Priority = 'high' | 'medium' | 'low'
+export type Risk = 'high' | 'medium' | 'low'
 export interface Issue {
   id: number; project_id: number; report_type: ReportType; title: string; culprit: string; level: Level
   platform: string; priority: Priority; assignee_id: number | null
@@ -71,6 +72,8 @@ export interface Issue {
   archived_until_count: number | null; first_release: string; last_release: string
   /** CSP: distinct visitors (daily hash); errors and feedback: distinct users (hashed user.id). */
   reporters: number
+  /** null: not scored. Reasons are `signal` or `signal:value` (ADR 0029). */
+  risk_level?: Risk | null; risk_reasons?: string[]
 }
 /** Live stream payload for `issue.new` / `issue.regressed`. */
 export interface LiveIssue { id: number; project_id: number; report_type: ReportType; title: string; culprit: string; level: Level }
@@ -96,7 +99,7 @@ export interface Integration {
   last_success_at: string | null; last_error_at: string | null; last_error: string | null; updated_at: string
 }
 
-export type AlertTrigger = 'issue.new' | 'issue.regressed' | 'host.new' | 'threshold' | 'anomaly'
+export type AlertTrigger = 'issue.new' | 'issue.regressed' | 'issue.high_risk' | 'host.new' | 'threshold' | 'anomaly'
 export type Severity = 'info' | 'warning' | 'critical'
 export interface AlertRule {
   id: number; project_id: number; name: string; enabled: boolean; trigger: AlertTrigger

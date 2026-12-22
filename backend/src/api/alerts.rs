@@ -649,7 +649,7 @@ impl Rule {
         }
         let filter: Filter =
             serde_json::from_value(self.filter.clone()).map_err(|_| bad("invalid filter"))?;
-        let on_issues = matches!(self.trigger.as_str(), "issue.new" | "issue.regressed");
+        let on_issues = self.trigger.starts_with("issue.");
         for field in filter.fields()? {
             // Issue-only fields (report_type, level) exist on issues, not on reports.
             let col = if on_issues {
@@ -658,7 +658,7 @@ impl Rule {
                 query::column(field)?
             };
             let ok = match self.trigger.as_str() {
-                "issue.new" | "issue.regressed" => ISSUE_FIELDS.contains(&field),
+                _ if on_issues => ISSUE_FIELDS.contains(&field),
                 "host.new" => field == "blocked_host",
                 "anomaly" => col.rollup(),
                 _ => true,
@@ -982,6 +982,12 @@ mod tests {
         assert!(rule("issue.regressed", cond("report_type")).check().is_ok());
         assert!(rule("threshold", cond("level")).check().is_err());
         assert!(rule("anomaly", cond("report_type")).check().is_err());
+    }
+
+    #[test]
+    fn high_risk_rules_filter_like_other_issue_rules() {
+        assert!(rule("issue.high_risk", cond("level")).check().is_ok());
+        assert!(rule("issue.high_risk", cond("env")).check().is_err());
     }
 
     #[test]

@@ -52,6 +52,16 @@ describe('issue page', () => {
     }
   })
 
+  it('lists the reasons of the risk', async () => {
+    await open(issue({ risk_level: 'medium', risk_reasons: ['new-host', 'sensitive-page:checkout'] }))
+    for (const s of [t('risk.medium'), t('risk.reasons.new-host'), t('risk.reasons.sensitive-page', { value: 'checkout' })]) {
+      expect(text()).toContain(s)
+    }
+    unmountAll()
+    await open(issue({ risk_level: null, risk_reasons: [] }))
+    expect(text()).not.toContain(t('issues.risk'))
+  })
+
   it('tells why an issue is archived or resolved', async () => {
     await open(issue({ status: 'archived', archived_until_count: 100 }))
     expect(text()).toContain(t('issue.archivedUntilCount', { n: '100' }))

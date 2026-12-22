@@ -49,6 +49,25 @@ describe('issues page', () => {
     expect(text()).toContain('shop.example')
   })
 
+  it('shows the risk with its reasons, filters and sorts by it', async () => {
+    await open([issue({ risk_level: 'high', risk_reasons: ['lookalike:example.com', 'future-signal:x'] }), issue({ id: 6 })])
+    expect(lists()[0]).toMatchObject({ risk: [] })
+    const badges = [...document.body.querySelectorAll<HTMLElement>('tbody td [tabindex="0"]')].filter((e) => e.textContent?.includes(t('risk.high')))
+    expect(badges).toHaveLength(1)
+    badges[0]!.focus()
+    await vi.waitFor(() => expect(text()).toContain(`${t('risk.reasons.lookalike', { value: 'example.com' })} · future-signal:x`))
+    for (const [label, option, want] of [
+      [t('issues.risk'), t('risk.medium'), { risk: ['medium'] }],
+      [t('issues.sort'), t('issues.highestRisk'), { sort: 'risk' }],
+    ] as const) {
+      const select = document.body.querySelector<HTMLElement>(`button[aria-label="${label}"]`)!
+      select.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerType: 'mouse' }))
+      const item = await vi.waitFor(() => byText('[role=option]', option))
+      item.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerType: 'mouse' }))
+      await vi.waitFor(() => expect(lists().at(-1)).toMatchObject(want))
+    }
+  })
+
   it('reads the tab from the URL', async () => {
     await open([], '/issues?tab=resolved')
     expect(lists()[0]!.status).toEqual(['resolved'])
