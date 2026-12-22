@@ -7,6 +7,7 @@ pub mod logs;
 pub mod policies;
 pub mod query;
 pub mod releases;
+pub mod spans;
 pub mod tokens;
 pub mod views;
 
@@ -164,6 +165,10 @@ pub fn routes() -> axum::Router<AppState> {
         .route("/api/logs/facets/{field}", post(logs::facets))
         .route("/api/logs/export", post(logs::export))
         .route("/api/logs/around", post(logs::around))
+        .route("/api/traces/{trace_id}", get(spans::trace))
+        .route("/api/spans/summary", post(spans::summary))
+        .route("/api/spans/samples", post(spans::samples))
+        .route("/api/vitals", post(spans::vitals))
         .route("/api/views", get(views::list).post(views::create))
         .route(
             "/api/views/{id}",

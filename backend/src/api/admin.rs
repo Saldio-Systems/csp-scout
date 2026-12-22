@@ -259,6 +259,9 @@ pub struct Settings {
     /// Sentry logs and their minute rollup are deleted after this many days (ADR 0017).
     #[serde(default = "default_log_days")]
     pub retention_logs_days: i64,
+    /// Sentry spans are deleted after this many days (ADR 0017).
+    #[serde(default = "default_log_days")]
+    pub retention_spans_days: i64,
     /// Blocked hosts that count as noise (`host` or `*.domain`), e.g. injected ad or extension hosts.
     pub noise_hosts: Vec<String>,
 }
@@ -269,12 +272,13 @@ impl Default for Settings {
             retention_raw_days: 30,
             retention_hourly_days: 395,
             retention_logs_days: default_log_days(),
+            retention_spans_days: default_log_days(),
             noise_hosts: vec![],
         }
     }
 }
 
-/// Settings saved before logs existed have no value yet.
+/// Settings saved before logs or spans existed have no value yet: 14 days.
 fn default_log_days() -> i64 {
     14
 }
@@ -312,6 +316,9 @@ pub async fn put_settings(
     }
     if !(1..=365).contains(&b.retention_logs_days) {
         return Err(ApiError::bad_request("log retention must be 1–365 days"));
+    }
+    if !(1..=365).contains(&b.retention_spans_days) {
+        return Err(ApiError::bad_request("span retention must be 1–365 days"));
     }
     let settings = Settings {
         noise_hosts: check_hosts(&b.noise_hosts)?,

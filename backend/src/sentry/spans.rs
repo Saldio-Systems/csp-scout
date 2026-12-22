@@ -1,0 +1,771 @@
+//! Sentry tracing (#21, ADR 0017): `transaction` and `span` items → bounded queue → parse and
+//! normalise on the blocking pool → one insert per batch into `spans`.
+//!
+//! Three shapes arrive and become the same rows:
+//! - a transaction: `contexts.trace` is the segment span, `spans` its children, `measurements`
+//!   its Web Vitals;
+//! - a span v2 container (`traceLifecycle: 'stream'`, the default of the JS SDK 11):
+//!   `{"version": 2, "items": [...]}` with typed attributes, `sentry.op`, `sentry.segment.id` and
+//!   Web Vitals as `browser.web_vital.<name>.value`;
+//! - a standalone v1 span (INP of SDK 8–10): one span object with `measurements`.
+//!
+//! The formats name some spans differently; `display_name` gives both the transaction's names, so
+//! one trace looks the same in either format.
+
+use super::event::{Ctx, hex_id, text, timestamp};
+use super::logs::attributes;
+use super::pipeline::{Config, Queue, Raw, Stats};
+use crate::enrich::truncate;
+use crate::ingest::writer::{self, Summary};
+use chrono::{DateTime, Utc};
+use serde_json::{Map, Value};
+use sqlx::{PgPool, Postgres, QueryBuilder};
+use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
+use tokio::sync::mpsc;
+
+/// Items per batch; a transaction holds up to 1 000 spans, a span item as many.
+const BATCH: usize = 50;
+/// Rows per statement: 18 columns x 1000 stays below the 65535-parameter limit.
+const CHUNK: usize = 1000;
+const MAX_PER_ITEM: usize = 1000;
+const MAX_NAME: usize = 2048;
+/// Web Vitals kept as measurements; anything else in `measurements` is dropped.
+pub const VITALS: &[&str] = &["lcp", "fcp", "ttfb", "inp", "cls"];
+/// These become columns (or the name); the rest stays in the attributes.
+const COLUMNS: &[&str] = &[
+    "sentry.op",
+    "sentry.release",
+    "sentry.environment",
+    "sentry.segment.id",
+    "sentry.segment.name",
+    "sentry.status.message",
+];
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Span {
+    pub project_id: i64,
+    pub received_at: DateTime<Utc>,
+    pub trace_id: String,
+    pub span_id: String,
+    pub parent_span_id: Option<String>,
+    pub segment_id: Option<String>,
+    pub is_segment: bool,
+    pub op: String,
+    pub name: String,
+    /// The name without values, for grouping: SQL literals and ids in URLs become placeholders.
+    pub description: String,
+    pub status: String,
+    pub start_at: DateTime<Utc>,
+    pub duration_ms: f64,
+    pub release: String,
+    pub environment: String,
+    pub measurements: Option<Value>,
+    pub attributes: Value,
+}
+
+/// What every format gives before the privacy level and the naming rules apply.
+struct Parts<'a> {
+    trace_id: Option<String>,
+    span_id: &'a Value,
+    parent_span_id: &'a Value,
+    segment_id: Option<String>,
+    is_segment: bool,
+    op: Option<String>,
+    name: Option<String>,
+    status: String,
+    start: &'a Value,
+    end: &'a Value,
+    release: Option<String>,
+    environment: Option<String>,
+    measurements: Map<String, Value>,
+    /// Plain or typed (`{"value": …, "type": …}`) values.
+    attributes: Value,
+}
+
+/// The spans of one `transaction` or `span` item; None when the payload is neither.
+pub fn parse(project_id: i64, payload: &[u8], ctx: &Ctx) -> Option<Vec<Span>> {
+    let v: Value = serde_json::from_slice(payload).ok()?;
+    if let Some(items) = v.get("items").and_then(Value::as_array) {
+        return Some(
+            items
+                .iter()
+                .take(MAX_PER_ITEM)
+                .filter_map(|s| finish(project_id, v2(s), ctx))
+                .collect(),
+        );
+    }
+    if v.get("contexts").is_some() || v["type"] == "transaction" {
+        return transaction(project_id, &v, ctx);
+    }
+    v.get("span_id")?;
+    Some(finish(project_id, v1(&v, None), ctx).into_iter().collect())
+}
+
+/// The segment span from `contexts.trace`, then its children.
+fn transaction(project_id: i64, v: &Value, ctx: &Ctx) -> Option<Vec<Span>> {
+    let trace = &v["contexts"]["trace"];
+    let mut attrs = trace["data"].as_object().cloned().unwrap_or_default();
+    // The user is a field of its own here, an attribute in span v2.
+    for (field, key) in [
+        ("id", "user.id"),
+        ("email", "user.email"),
+        ("username", "user.username"),
+    ] {
+        if let Some(u) = v["user"].get(field).filter(|u| !u.is_null()) {
+            attrs.insert(key.into(), u.clone());
+        }
+    }
+    let segment = Parts {
+        trace_id: hex_id(&trace["trace_id"]),
+        span_id: &trace["span_id"],
+        parent_span_id: &trace["parent_span_id"],
+        segment_id: span_id(&trace["span_id"]),
+        is_segment: true,
+        op: text(&trace["op"], 64),
+        name: text(&v["transaction"], MAX_NAME),
+        status: text(&trace["status"], 32).unwrap_or_else(|| "ok".into()),
+        start: &v["start_timestamp"],
+        end: &v["timestamp"],
+        release: text(&v["release"], 200),
+        environment: text(&v["environment"], 64),
+        measurements: measurements(&v["measurements"]),
+        attributes: Value::Object(attrs),
+    };
+    let trace_id = segment.trace_id.clone();
+    let segment_id = segment.segment_id.clone();
+    let release = segment.release.clone();
+    let environment = segment.environment.clone();
+    let root = finish(project_id, segment, ctx)?;
+    let children = v["spans"].as_array().into_iter().flatten();
+    let mut out = vec![root];
+    for s in children.take(MAX_PER_ITEM) {
+        let mut p = v1(s, segment_id.clone());
+        p.trace_id = p.trace_id.or_else(|| trace_id.clone());
+        p.release = release.clone();
+        p.environment = environment.clone();
+        out.extend(finish(project_id, p, ctx));
+    }
+    Some(out)
+}
+
+/// A child span of a transaction, or a standalone v1 span (then `segment` is None).
+fn v1(s: &Value, segment: Option<String>) -> Parts<'_> {
+    Parts {
+        trace_id: hex_id(&s["trace_id"]),
+        span_id: &s["span_id"],
+        parent_span_id: &s["parent_span_id"],
+        segment_id: segment.or_else(|| span_id(&s["segment_id"])),
+        is_segment: s["is_segment"] == true,
+        op: text(&s["op"], 64),
+        name: text(&s["description"], MAX_NAME),
+        status: text(&s["status"], 32).unwrap_or_else(|| "ok".into()),
+        start: &s["start_timestamp"],
+        end: &s["timestamp"],
+        release: None,
+        environment: None,
+        measurements: measurements(&s["measurements"]),
+        attributes: s["data"].clone(),
+    }
+}
+
+fn v2(s: &Value) -> Parts<'_> {
+    let a = &s["attributes"];
+    let attr = |key: &str, max: usize| {
+        let v = &a[key];
+        text(v.get("value").unwrap_or(v), max)
+    };
+    let mut m = Map::new();
+    for name in VITALS {
+        let v = &a[format!("browser.web_vital.{name}.value")];
+        if let Some(x) = vital(v.get("value").unwrap_or(v)) {
+            m.insert((*name).into(), x);
+        }
+    }
+    // v2 knows `ok` and `error`; the transaction's finer status comes as the message.
+    let status = match s["status"].as_str() {
+        Some("error") => attr("sentry.status.message", 32)
+            .filter(|m| m.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
+            .unwrap_or_else(|| "error".into()),
+        _ => "ok".into(),
+    };
+    Parts {
+        trace_id: hex_id(&s["trace_id"]),
+        span_id: &s["span_id"],
+        parent_span_id: &s["parent_span_id"],
+        segment_id: span_id(
+            a["sentry.segment.id"]
+                .get("value")
+                .unwrap_or(&a["sentry.segment.id"]),
+        ),
+        is_segment: s["is_segment"] == true,
+        op: attr("sentry.op", 64),
+        name: text(&s["name"], MAX_NAME),
+        status,
+        start: &s["start_timestamp"],
+        end: &s["end_timestamp"],
+        release: attr("sentry.release", 200),
+        environment: attr("sentry.environment", 64),
+        measurements: m,
+        attributes: a.clone(),
+    }
+}
+
+/// `{"lcp": {"value": 48, "unit": "millisecond"}}` → `{"lcp": 48}`, Web Vitals only.
+fn measurements(v: &Value) -> Map<String, Value> {
+    VITALS
+        .iter()
+        .filter_map(|k| Some(((*k).to_owned(), vital(&v[*k]["value"])?)))
+        .collect()
+}
+
+fn vital(v: &Value) -> Option<Value> {
+    v.as_f64()
+        .filter(|x| x.is_finite() && *x >= 0.0)
+        .map(Value::from)
+}
+
+fn span_id(v: &Value) -> Option<String> {
+    v.as_str()
+        .filter(|s| s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(str::to_ascii_lowercase)
+}
+
+/// The privacy level, the naming rules and the description; None without ids or a start time.
+fn finish(project_id: i64, p: Parts, ctx: &Ctx) -> Option<Span> {
+    let trace_id = p.trace_id?;
+    let id = span_id(p.span_id)?;
+    let start_at = timestamp(p.start)?;
+    let duration_ms = timestamp(p.end)
+        .map(|end| (end - start_at).num_microseconds().unwrap_or(0) as f64 / 1000.0)
+        .unwrap_or(0.0)
+        .max(0.0);
+    let mut attrs = attributes(project_id, &p.attributes, ctx);
+    let op =
+        p.op.or_else(|| {
+            attrs
+                .get("sentry.op")
+                .and_then(Value::as_str)
+                .map(Into::into)
+        })
+        .unwrap_or_default();
+    for key in COLUMNS {
+        attrs.remove(*key);
+    }
+    let name = display_name(&op, p.is_segment, p.name.unwrap_or_default(), &attrs);
+    // Query strings are cut from URLs in names as in attributes; SQL keeps its `?` placeholders.
+    let name = match name.find('?') {
+        Some(i) if ctx.strip_query && !op.starts_with("db") => name[..i].to_owned(),
+        _ => name,
+    };
+    let description = describe(&op, &name);
+    // SQL literals may be personal data: `strict` keeps only the statement without them.
+    let name = if op.starts_with("db") && !ctx.identified {
+        description.clone()
+    } else {
+        name
+    };
+    Some(Span {
+        project_id,
+        received_at: ctx.received_at,
+        trace_id,
+        parent_span_id: span_id(p.parent_span_id),
+        segment_id: p.segment_id.or_else(|| p.is_segment.then(|| id.clone())),
+        span_id: id,
+        is_segment: p.is_segment,
+        op,
+        name,
+        description,
+        status: p.status.to_ascii_lowercase(),
+        start_at,
+        duration_ms,
+        release: p.release.map(|r| truncate(&r, 200)).unwrap_or_default(),
+        environment: p.environment.map(|e| truncate(&e, 64)).unwrap_or_default(),
+        measurements: (!p.measurements.is_empty()).then_some(Value::Object(p.measurements)),
+        attributes: Value::Object(attrs),
+    })
+}
+
+/// The name a transaction would give: span v2 names a segment from a URL only by its method
+/// (`GET`) or kind (`Pageload`) and an HTTP client span only by its host.
+fn display_name(op: &str, is_segment: bool, name: String, attrs: &Map<String, Value>) -> String {
+    let a = |k: &str| attrs.get(k).and_then(Value::as_str);
+    if is_segment
+        && a("sentry.segment.name.source") == Some("url")
+        && let Some(path) = a("url.path")
+    {
+        return match a("http.request.method") {
+            Some(method) if op == "http.server" => format!("{method} {path}"),
+            _ => path.to_owned(),
+        };
+    }
+    if op == "http.client"
+        && let (Some(method), Some(url)) = (a("http.request.method"), a("url.full"))
+    {
+        return format!("{method} {url}");
+    }
+    name
+}
+
+/// The name without values: SQL literals become `%s` (lists collapse to one), ids in URL
+/// paths become `*`. Other names group as they are.
+pub fn describe(op: &str, name: &str) -> String {
+    if op.starts_with("db") {
+        scrub_sql(name)
+    } else if op.starts_with("http.") || op.starts_with("resource.") {
+        name.split('/')
+            .map(|seg| if id_like(seg) { "*" } else { seg })
+            .collect::<Vec<_>>()
+            .join("/")
+    } else {
+        name.to_owned()
+    }
+}
+
+/// Digits, or a UUID or hash: 8 or more hex digits and dashes with at least one digit.
+fn id_like(seg: &str) -> bool {
+    !seg.is_empty()
+        && (seg.bytes().all(|b| b.is_ascii_digit())
+            || (seg.len() >= 8
+                && seg.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+                && seg.bytes().any(|b| b.is_ascii_digit())))
+}
+
+fn scrub_sql(sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len());
+    let mut chars = sql.chars().peekable();
+    let mut prev = ' ';
+    while let Some(c) = chars.next() {
+        if c == '\'' {
+            // A string literal; `''` inside it is an escaped quote.
+            while let Some(c) = chars.next() {
+                if c == '\'' {
+                    if chars.peek() == Some(&'\'') {
+                        chars.next();
+                    } else {
+                        break;
+                    }
+                }
+            }
+            out.push_str("%s");
+            prev = 's';
+        } else if c.is_ascii_digit() && !(prev.is_alphanumeric() || prev == '_' || prev == '$') {
+            while chars
+                .peek()
+                .is_some_and(|c| c.is_ascii_digit() || *c == '.')
+            {
+                chars.next();
+            }
+            out.push_str("%s");
+            prev = 's';
+        } else if c.is_whitespace() {
+            if !out.ends_with(' ') {
+                out.push(' ');
+            }
+            prev = ' ';
+        } else {
+            out.push(c);
+            prev = c;
+        }
+    }
+    let mut out = out.trim().to_owned();
+    // `IN (1, 2, 3)` and `IN (4)` are the same query.
+    while out.contains("%s, %s") || out.contains("%s,%s") {
+        out = out.replace("%s, %s", "%s").replace("%s,%s", "%s");
+    }
+    out
+}
+
+/// Starts the processing task. It ends once every `Queue` clone is gone, after writing the rest.
+pub fn spawn(db: PgPool, cfg: Config) -> (Queue, tokio::task::JoinHandle<()>) {
+    let (queue, rx) = Queue::channel();
+    let task = tokio::spawn(run(rx, db, Arc::new(cfg), queue.stats.clone()));
+    (queue, task)
+}
+
+async fn run(mut rx: mpsc::Receiver<Raw>, db: PgPool, cfg: Arc<Config>, stats: Arc<Stats>) {
+    let mut buf = Vec::with_capacity(BATCH);
+    loop {
+        let open = writer::collect(&mut rx, &mut buf, BATCH).await;
+        if !buf.is_empty() {
+            let raws = std::mem::take(&mut buf);
+            let items = raws.len() as u64;
+            let cfg = cfg.clone();
+            let (spans, invalid) = tokio::task::spawn_blocking(move || process(&raws, &cfg))
+                .await
+                .unwrap_or((vec![], items));
+            stats.dropped.fetch_add(invalid, Relaxed);
+            if !spans.is_empty() {
+                let written = writer::retry_flush("span", spans.len(), &stats.write_errors, || {
+                    flush(&db, &spans)
+                })
+                .await;
+                match written {
+                    // Items, as for the other families in `/metrics`.
+                    Some(_) => {
+                        stats.written.fetch_add(items - invalid, Relaxed);
+                    }
+                    None => {
+                        stats.dropped.fetch_add(items - invalid, Relaxed);
+                    }
+                }
+            }
+        }
+        if !open {
+            return;
+        }
+    }
+}
+
+/// The spans of every item, and the number of items that were neither format.
+fn process(raws: &[Raw], cfg: &Config) -> (Vec<Span>, u64) {
+    let mut spans = vec![];
+    let mut invalid = 0;
+    for r in raws {
+        let ctx = Ctx {
+            identified: r.identified,
+            strip_query: cfg.strip_query,
+            user_secret: &cfg.user_secret,
+            received_at: r.received_at,
+        };
+        match parse(r.project_id, &r.payload, &ctx) {
+            Some(s) => spans.extend(s),
+            None => invalid += 1,
+        }
+    }
+    (spans, invalid)
+}
+
+/// Spans have no live view yet, so the summary stays empty.
+pub async fn flush(db: &PgPool, spans: &[Span]) -> Result<Summary, sqlx::Error> {
+    let mut tx = db.begin().await?;
+    for chunk in spans.chunks(CHUNK) {
+        let mut q = QueryBuilder::<Postgres>::new(
+            "INSERT INTO spans (project_id, received_at, trace_id, span_id, parent_span_id,
+             segment_id, is_segment, op, name, description, status, start_at, duration_ms,
+             release, environment, measurements, attributes) ",
+        );
+        q.push_values(chunk, |mut b, s| {
+            b.push_bind(s.project_id)
+                .push_bind(s.received_at)
+                .push_bind(&s.trace_id)
+                .push_bind(&s.span_id)
+                .push_bind(&s.parent_span_id)
+                .push_bind(&s.segment_id)
+                .push_bind(s.is_segment)
+                .push_bind(&s.op)
+                .push_bind(&s.name)
+                .push_bind(&s.description)
+                .push_bind(&s.status)
+                .push_bind(s.start_at)
+                .push_bind(s.duration_ms)
+                .push_bind(&s.release)
+                .push_bind(&s.environment)
+                .push_bind(&s.measurements)
+                .push_bind(&s.attributes);
+        });
+        q.build().execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    Ok(Summary::default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::collections::HashMap;
+
+    fn ctx(identified: bool) -> Ctx<'static> {
+        Ctx {
+            identified,
+            strip_query: true,
+            user_secret: b"user-secret",
+            received_at: DateTime::parse_from_rfc3339("2026-12-22T09:40:00Z")
+                .unwrap()
+                .to_utc(),
+        }
+    }
+
+    /// Every span of every envelope in a fixture directory, in file order.
+    fn fixture(dir: &str, identified: bool) -> Vec<Span> {
+        let mut files: Vec<_> = std::fs::read_dir(format!("tests/fixtures/{dir}"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        files.sort();
+        let mut out = vec![];
+        for f in files {
+            let raw = std::fs::read(f).unwrap();
+            let env = super::super::envelope::parse(&raw).unwrap();
+            for item in env.items {
+                if item.ty == "transaction" || item.ty == "span" {
+                    out.extend(parse(1, item.payload, &ctx(identified)).unwrap());
+                }
+            }
+        }
+        out
+    }
+
+    /// (depth, op, name, status) in start order: what the waterfall shows, without times and ids.
+    fn waterfall<'a>(spans: &'a [Span]) -> Vec<(usize, String, String, String)> {
+        let parent: HashMap<&'a str, Option<&'a str>> = spans
+            .iter()
+            .map(|s| (s.span_id.as_str(), s.parent_span_id.as_deref()))
+            .collect();
+        let depth = |mut id: &'a str| {
+            let mut d = 0;
+            while let Some(Some(p)) = parent.get(id) {
+                d += 1;
+                id = p;
+            }
+            d
+        };
+        let mut sorted: Vec<&Span> = spans.iter().collect();
+        sorted.sort_by_key(|s| s.start_at);
+        sorted
+            .iter()
+            .map(|s| {
+                (
+                    depth(&s.span_id),
+                    s.op.clone(),
+                    s.name.clone(),
+                    s.status.clone(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn transaction_and_span_v2_give_the_same_waterfall() {
+        let tx = fixture("sentry-node-transaction", false);
+        let v2 = fixture("sentry-node-span-v2", false);
+        assert_eq!(tx.len(), 6);
+        assert_eq!(waterfall(&tx), waterfall(&v2));
+        let w = waterfall(&tx);
+        assert_eq!(
+            w[0],
+            (0, "http.server".into(), "GET /cart/42".into(), "ok".into())
+        );
+        assert!(w.contains(&(
+            1,
+            "http.client".into(),
+            "GET http://127.0.0.1:41802/charge/9f3b2c1d-7e4a-4b8c-9d0e-1f2a3b4c5d6e".into(),
+            "ok".into()
+        )));
+        assert!(w.contains(&(
+            2,
+            "cache.get".into(),
+            "prices:eur".into(),
+            "internal_error".into()
+        )));
+        for spans in [&tx, &v2] {
+            let root = spans.iter().find(|s| s.is_segment).unwrap();
+            assert_eq!(
+                (root.release.as_str(), root.environment.as_str()),
+                ("shop-api@2.1.0", "test")
+            );
+            assert!(
+                spans
+                    .iter()
+                    .all(|s| s.segment_id.as_ref() == Some(&root.span_id))
+            );
+            assert!(spans.iter().all(|s| s.trace_id == root.trace_id));
+            assert!(root.duration_ms > 20.0, "{}", root.duration_ms);
+        }
+    }
+
+    #[test]
+    fn descriptions_group_without_values() {
+        let tx = fixture("sentry-node-transaction", false);
+        let by_op = |op: &str| -> Vec<&str> {
+            tx.iter()
+                .filter(|s| s.op == op)
+                .map(|s| s.description.as_str())
+                .collect()
+        };
+        assert_eq!(
+            by_op("db.query"),
+            [
+                "SELECT * FROM carts WHERE id = %s AND owner = %s",
+                "SELECT price FROM items WHERE id IN (%s)"
+            ]
+        );
+        assert_eq!(
+            by_op("http.client"),
+            ["GET http://127.0.0.1:41802/charge/*"]
+        );
+        assert_eq!(by_op("http.server"), ["GET /cart/*"]);
+        // `strict`: no SQL literals; `identified` keeps the statement as sent.
+        assert!(tx.iter().all(|s| !s.name.contains("anna")));
+        let raw = fixture("sentry-node-transaction", true);
+        assert!(raw.iter().any(|s| s.name.contains("'anna@example.com'")));
+    }
+
+    #[test]
+    fn sql_and_url_scrubbing() {
+        assert_eq!(
+            scrub_sql(
+                "select a1, \"t2\".x from t2 where s = 'it''s'  and n >= -3.5 limit $1 offset ?"
+            ),
+            "select a1, \"t2\".x from t2 where s = %s and n >= -%s limit $1 offset ?"
+        );
+        assert_eq!(
+            scrub_sql("INSERT INTO t VALUES (1,2,'x')"),
+            "INSERT INTO t VALUES (%s)"
+        );
+        assert_eq!(
+            describe("resource.script", "/assets/index-762NNmpL.js"),
+            "/assets/index-762NNmpL.js"
+        );
+        assert_eq!(
+            describe(
+                "http.client",
+                "GET https://api.example.com/v2/users/42/orders/deadbeef01"
+            ),
+            "GET https://api.example.com/v2/users/*/orders/*"
+        );
+        assert_eq!(describe("ui.load", "Load 42"), "Load 42");
+    }
+
+    #[test]
+    fn privacy_level_applies_to_span_attributes() {
+        for dir in [
+            "sentry-node-transaction",
+            "sentry-node-span-v2",
+            "sentry-browser-tracing-stream",
+        ] {
+            let spans = fixture(dir, false);
+            let stored: String = spans
+                .iter()
+                .map(|s| format!("{} {}", s.name, s.attributes))
+                .collect();
+            for secret in [
+                "u-17",
+                "anna@example.com",
+                "203.0.113.9",
+                "s3cret",
+                "keep-alive",
+            ] {
+                assert!(!stored.contains(secret), "{secret} in {dir}");
+            }
+            for s in &spans {
+                let keys = s.attributes.as_object().unwrap();
+                assert!(
+                    keys.keys().all(|k| !k.starts_with("http.request.header.")),
+                    "{dir}"
+                );
+                for col in COLUMNS {
+                    assert!(!keys.contains_key(*col), "{col} in {dir}");
+                }
+            }
+            let root = spans.iter().find(|s| s.is_segment).unwrap();
+            assert!(root.attributes.get("user.id_hash").is_some(), "{dir}");
+        }
+        let spans = fixture("sentry-node-transaction", true);
+        let root = spans.iter().find(|s| s.is_segment).unwrap();
+        assert_eq!(root.attributes["user.email"], "anna@example.com");
+        assert_eq!(
+            root.attributes["url.full"],
+            "http://127.0.0.1:41801/cart/42"
+        );
+    }
+
+    #[test]
+    fn browser_transactions_carry_web_vitals() {
+        let spans = fixture("sentry-browser-tracing-static", false);
+        let pageload = spans.iter().find(|s| s.op == "pageload").unwrap();
+        assert_eq!(pageload.name, "/tracing.html");
+        let m = pageload.measurements.as_ref().unwrap();
+        let mut keys: Vec<&String> = m.as_object().unwrap().keys().collect();
+        keys.sort();
+        assert_eq!(keys, ["cls", "fcp", "lcp", "ttfb"]);
+        assert!(m["cls"].as_f64().unwrap() < 1.0);
+        let nav = spans.iter().find(|s| s.op == "navigation").unwrap();
+        assert_eq!((nav.name.as_str(), nav.is_segment), ("/cart", true));
+        // INP comes as a standalone segment of its own; the page is its `sentry.transaction`.
+        let inp = spans
+            .iter()
+            .find(|s| s.op == "ui.interaction.click")
+            .unwrap();
+        assert!(inp.is_segment);
+        assert_eq!(inp.measurements, Some(json!({ "inp": 320.0 })));
+        assert_eq!(inp.attributes["sentry.transaction"], "/cart");
+        assert!(
+            spans.iter().all(|s| !s.name.contains('?')),
+            "query strings are cut"
+        );
+    }
+
+    #[test]
+    fn streamed_browser_spans_carry_web_vitals_as_children() {
+        let spans = fixture("sentry-browser-tracing-stream", false);
+        let pageload = spans.iter().find(|s| s.op == "pageload").unwrap();
+        assert_eq!(pageload.name, "/tracing.html");
+        let m = pageload.measurements.as_ref().unwrap();
+        assert!(m.get("fcp").is_some() && m.get("ttfb").is_some(), "{m}");
+        let segment = Some(pageload.span_id.clone());
+        let child = |op: &'static str| {
+            spans
+                .iter()
+                .find(|s| s.op == op && s.segment_id == segment)
+                .unwrap()
+        };
+        assert!(
+            child("ui.webvital.lcp").measurements.as_ref().unwrap()["lcp"]
+                .as_f64()
+                .is_some()
+        );
+        assert!(
+            child("ui.webvital.cls").measurements.as_ref().unwrap()["cls"]
+                .as_f64()
+                .is_some()
+        );
+        assert_eq!(
+            child("ui.interaction.click").measurements,
+            Some(json!({ "inp": 320.0 }))
+        );
+        assert_eq!(
+            child("http.client").name,
+            "POST http://localhost:5181/api/cart"
+        );
+        let nav = spans.iter().find(|s| s.op == "navigation").unwrap();
+        assert_eq!(nav.name, "/cart");
+    }
+
+    #[test]
+    fn standalone_v1_span_and_bad_input() {
+        let inp = json!({
+            "span_id": "AAAABBBBCCCCDDDD", "trace_id": "0123456789abcdef0123456789abcdef",
+            "segment_id": "aaaabbbbccccdddd", "is_segment": true, "op": "ui.interaction.click",
+            "description": "body > button", "start_timestamp": 1797932196.5, "timestamp": 1797932196.82,
+            "measurements": { "inp": { "value": 320, "unit": "millisecond" }, "other": { "value": 1 } },
+            "data": { "sentry.transaction": "/cart" }
+        });
+        let s = parse(1, inp.to_string().as_bytes(), &ctx(false)).unwrap();
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].span_id, "aaaabbbbccccdddd");
+        assert!(
+            (s[0].duration_ms - 320.0).abs() < 0.01,
+            "{}",
+            s[0].duration_ms
+        );
+        assert_eq!(s[0].measurements, Some(json!({ "inp": 320.0 })));
+        // Without ids or a start time a span is dropped, the rest of the item stays.
+        let items = json!({ "version": 2, "items": [
+            { "span_id": "short", "trace_id": "0123456789abcdef0123456789abcdef", "start_timestamp": 1.0 },
+            { "span_id": "aaaabbbbccccdddd", "trace_id": "nope", "start_timestamp": 1.0 },
+            { "span_id": "aaaabbbbccccdddd", "trace_id": "0123456789abcdef0123456789abcdef" },
+            { "span_id": "aaaabbbbccccdddd", "trace_id": "0123456789abcdef0123456789abcdef",
+              "start_timestamp": 2.0, "end_timestamp": 1.0, "status": "error",
+              "attributes": { "sentry.status.message": { "value": "Card declined!", "type": "string" } } }
+        ]});
+        let s = parse(1, items.to_string().as_bytes(), &ctx(false)).unwrap();
+        assert_eq!(s.len(), 1);
+        assert_eq!((s[0].duration_ms, s[0].status.as_str()), (0.0, "error"));
+        assert!(parse(1, b"not json", &ctx(false)).is_none());
+        assert!(parse(1, b"{\"x\": 1}", &ctx(false)).is_none());
+        let no_trace = json!({ "type": "transaction", "contexts": {} });
+        assert!(parse(1, no_trace.to_string().as_bytes(), &ctx(false)).is_none());
+    }
+}

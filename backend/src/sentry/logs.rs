@@ -144,9 +144,9 @@ fn never(key: &str) -> bool {
         || SECRETS.iter().any(|s| key.contains(s))
 }
 
-/// Attribute values as text. `strict` drops `user.*` and keeps only a hash of `user.id`, as for
+/// Attribute values as text (logs and spans). `strict` drops `user.*` and keeps only a hash of `user.id`, as for
 /// error events; URLs lose their query string unless `KEEP_QUERY_STRINGS` is set.
-fn attributes(project_id: i64, raw: &Value, ctx: &Ctx) -> Map<String, Value> {
+pub(super) fn attributes(project_id: i64, raw: &Value, ctx: &Ctx) -> Map<String, Value> {
     let clean = |s: String| {
         // Bytes, not `str` slices: a slice ending inside a multibyte char would hide the URL.
         let t = s.trim_start().as_bytes();
