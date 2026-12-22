@@ -1,22 +1,7 @@
 <script setup lang="ts">
 import type { DropdownMenuItem } from '@nuxt/ui'
 import type { EChartsOption } from 'echarts'
-import type { Assignee, Issue, StoredEvent, TagCount } from '~/utils/types'
-
-interface Detail {
-  issue: Issue
-  history: { t: string; count: number }[]
-  pages: { value: string; count: number }[]
-  browsers: { value: string; count: number }[]
-  envs: { value: string; count: number }[]
-  releases: { value: string; count: number }[]
-  samples: { id: number; received_at: string; document_path: string; blocked_uri: string; sample: string | null; browser_version: string; os: string; env: string; release: string; line_no: number | null }[]
-  comments: { id: number; body: string; created_at: string; author: string | null }[]
-  latest_event: StoredEvent | null
-  tags: TagCount[]
-  /** Feedback: the issue of the error it was sent about, while that event is kept. */
-  associated_issue_id: number | null
-}
+import type { Assignee, IssueDetail, ReportDetail, StoredEvent } from '~/utils/types'
 
 const route = useRoute()
 const id = computed(() => Number(route.params.id))
@@ -25,11 +10,11 @@ const toast = useToast()
 const link = useScopedLink()
 const { state, tick } = useScope()
 
-const d = ref<Detail>()
+const d = ref<IssueDetail>()
 const error = ref<string>()
 async function load() {
   try {
-    d.value = await api<Detail>(`/api/issues/${id.value}`)
+    d.value = await api<IssueDetail>(`/api/issues/${id.value}`)
     error.value = undefined
   } catch (e) {
     error.value = errorMessage(e)
@@ -39,6 +24,19 @@ watch([id, tick], load, { immediate: true })
 useHead(() => ({ title: `${d.value?.issue.title || 'Issue'} · CSPScout` }))
 
 const i = computed(() => d.value?.issue)
+// Copy for LLM needs the policy and disposition of the latest report; without it the prompt says less.
+const latest = ref<ReportDetail>()
+const latestPending = ref(false)
+watch(() => d.value?.samples[0]?.id, async (reportId) => {
+  latest.value = undefined
+  if (!reportId) return
+  latestPending.value = true
+  const r = await api<ReportDetail>(`/api/reports/${reportId}`).catch(() => undefined)
+  if (reportId !== d.value?.samples[0]?.id) return
+  latest.value = r
+  latestPending.value = false
+})
+const prompt = () => (fromReports.value ? issuePrompt(d.value!, latest.value) : eventPrompt(d.value!, ev.value))
 const title = computed(() => i.value?.title ?? '')
 const isError = computed(() => i.value?.report_type === 'error')
 const isFeedback = computed(() => i.value?.report_type === 'feedback')
@@ -198,6 +196,7 @@ const lists = computed(() => d.value ? [
       <UAlert v-if="error" color="error" variant="subtle" :title="error" />
       <div v-else-if="!d" class="space-y-3"><USkeleton v-for="n in 6" :key="n" class="h-10" /></div>
       <div v-else class="space-y-4">
+        <div class="flex justify-end"><CopyLlm :text="prompt" :disabled="latestPending" /></div>
         <UAlert v-if="lifecycleNote" color="neutral" variant="subtle" icon="i-lucide-info" :title="lifecycleNote" />
         <UAlert
           v-if="i!.status === 'regressed'" color="error" variant="subtle" icon="i-lucide-rotate-ccw" :title="t('status.regressed')"
