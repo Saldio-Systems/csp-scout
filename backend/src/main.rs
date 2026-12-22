@@ -3908,28 +3908,35 @@ mod tests {
             1,
         )
         .await;
-        alerts::dispatch::run_once(&db, &cfg, chrono::Utc::now())
-            .await
-            .unwrap();
+        dispatch_all(&db, &cfg, project).await;
         let digest = "SELECT count(*) FROM alert_deliveries
                       WHERE integration_id = $1 AND kind = 'digest' AND status = 'pending'";
         assert_eq!(scalar(&db, digest, mail_id).await, 1, "collected, not sent");
         assert_eq!(smtp.lock().unwrap().len(), 1);
 
-        // The digest window ends.
-        sqlx::query(
-            "UPDATE alert_deliveries SET next_attempt_at = now() - interval '1 second'
-             WHERE integration_id = $1",
-        )
-        .bind(mail_id)
-        .execute(&db)
-        .await
-        .unwrap();
-        alerts::dispatch::run_once(&db, &cfg, chrono::Utc::now())
-            .await
-            .unwrap();
+        // The digest window ends. Another test's dispatcher may hold the lock, or take the mail and
+        // fail it because it has no SMTP server; only then is it queued again.
         let sent = "SELECT count(*) FROM alert_deliveries
                     WHERE integration_id = $1 AND kind = 'digest' AND status = 'sent'";
+        for _ in 0..100 {
+            sqlx::query(
+                "UPDATE alert_deliveries
+                 SET status = 'pending', next_attempt_at = now() - interval '1 second'
+                 WHERE integration_id = $1
+                   AND (attempts = 0 OR error = 'SMTP is not configured (SMTP_HOST)')",
+            )
+            .bind(mail_id)
+            .execute(&db)
+            .await
+            .unwrap();
+            alerts::dispatch::run_once(&db, &cfg, chrono::Utc::now())
+                .await
+                .unwrap();
+            if scalar(&db, sent, mail_id).await == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
         assert_eq!(scalar(&db, sent, mail_id).await, 1);
         {
             let seen = smtp.lock().unwrap();
