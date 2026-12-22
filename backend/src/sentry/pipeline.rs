@@ -66,11 +66,12 @@ impl Queue {
         (Queue { tx, stats }, rx)
     }
 
-    pub fn push(&self, raw: Raw) -> Result<(), QueueFull> {
+    pub fn push(&self, mut raw: Raw) -> Result<(), QueueFull> {
         if raw.payload.len() > EVENT_LIMIT {
             self.stats.dropped.fetch_add(1, Relaxed);
             return Ok(());
         }
+        raw.payload = without_nul(raw.payload);
         match self.tx.try_send(raw) {
             Ok(()) => {
                 self.stats.accepted.fetch_add(1, Relaxed);
@@ -86,6 +87,27 @@ impl Queue {
     pub fn depth(&self) -> usize {
         self.tx.max_capacity() - self.tx.capacity()
     }
+}
+
+/// PostgreSQL refuses NUL in `text` and `jsonb`: one would fail the whole batch, with the items
+/// of other projects. `\u0000` becomes `\uFFFD`; the JSON stays valid even after an escaped `\\`.
+fn without_nul(payload: Vec<u8>) -> Vec<u8> {
+    const NUL: &[u8] = b"\\u0000";
+    if !payload.windows(NUL.len()).any(|w| w == NUL) {
+        return payload;
+    }
+    let mut out = Vec::with_capacity(payload.len());
+    let mut i = 0;
+    while i < payload.len() {
+        if payload[i..].starts_with(NUL) {
+            out.extend_from_slice(b"\\uFFFD");
+            i += NUL.len();
+        } else {
+            out.push(payload[i]);
+            i += 1;
+        }
+    }
+    out
 }
 
 #[derive(Clone)]
@@ -354,4 +376,20 @@ async fn insert_events(
         q.build().execute(&mut **tx).await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nul_never_reaches_the_database() {
+        let raw = br#"{"a":"x\u0000y","b":"\\u0000"}"#.to_vec();
+        let clean = without_nul(raw);
+        let v: serde_json::Value = serde_json::from_slice(&clean).unwrap();
+        assert_eq!(v["a"], "x\u{fffd}y");
+        assert!(!v.to_string().contains('\0'));
+        let plain = br#"{"a":"x"}"#.to_vec();
+        assert_eq!(without_nul(plain.clone()), plain);
+    }
 }

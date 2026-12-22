@@ -15,9 +15,9 @@
 use super::event::{Ctx, hex_id, text, timestamp};
 use super::logs::attributes;
 use super::pipeline::{Config, Queue, Raw, Stats};
-use crate::enrich::truncate;
+use crate::enrich::{clean_or_cut, truncate};
 use crate::ingest::writer::{self, Summary};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Postgres, QueryBuilder};
 use std::sync::Arc;
@@ -235,7 +235,10 @@ fn span_id(v: &Value) -> Option<String> {
 fn finish(project_id: i64, p: Parts, ctx: &Ctx) -> Option<Span> {
     let trace_id = p.trace_id?;
     let id = span_id(p.span_id)?;
-    let start_at = timestamp(p.start)?;
+    // A start far off is a broken clock, and may lie outside PostgreSQL's range.
+    let start_at = timestamp(p.start).filter(|t| {
+        *t > ctx.received_at - TimeDelta::days(30) && *t < ctx.received_at + TimeDelta::days(1)
+    })?;
     let duration_ms = timestamp(p.end)
         .map(|end| (end - start_at).num_microseconds().unwrap_or(0) as f64 / 1000.0)
         .unwrap_or(0.0)
@@ -252,13 +255,32 @@ fn finish(project_id: i64, p: Parts, ctx: &Ctx) -> Option<Span> {
     for key in COLUMNS {
         attrs.remove(*key);
     }
+    let system = ["db.system.name", "db.system"]
+        .iter()
+        .find_map(|k| attrs.get(*k).and_then(Value::as_str))
+        .unwrap_or_default();
+    let quoted_ids = QUOTED_IDS.contains(&system);
+    // The statement and its parameters also come as attributes, whatever the op.
+    if !ctx.identified {
+        attrs.retain(|k, _| !k.to_ascii_lowercase().starts_with("db.query.parameter"));
+        for (k, v) in attrs.iter_mut() {
+            let k = k.to_ascii_lowercase();
+            if (k == "db.statement" || k == "db.query.text")
+                && let Some(sql) = v.as_str()
+            {
+                *v = Value::String(scrub_sql(sql, quoted_ids));
+            }
+        }
+    }
     let name = display_name(&op, p.is_segment, p.name.unwrap_or_default(), &attrs);
-    // Query strings are cut from URLs in names as in attributes; SQL keeps its `?` placeholders.
-    let name = match name.find('?') {
-        Some(i) if ctx.strip_query && !op.starts_with("db") => name[..i].to_owned(),
-        _ => name,
+    // URLs in names as in attributes: no credentials or fragment, no query unless kept. SQL keeps
+    // its `?` placeholders.
+    let name = if op.starts_with("db") {
+        name
+    } else {
+        clean_urls(&name, ctx.strip_query)
     };
-    let description = describe(&op, &name);
+    let description = describe(&op, &name, quoted_ids);
     // SQL literals may be personal data: `strict` keeps only the statement without them.
     let name = if op.starts_with("db") && !ctx.identified {
         description.clone()
@@ -286,6 +308,24 @@ fn finish(project_id: i64, p: Parts, ctx: &Ctx) -> Option<Span> {
     })
 }
 
+/// Absolute URLs (`GET https://…`) cleaned as in attributes; relative ones lose query and fragment.
+fn clean_urls(name: &str, strip_query: bool) -> String {
+    name.split(' ')
+        .map(|tok| {
+            let b = tok.as_bytes();
+            let absolute = [&b"http://"[..], b"https://"]
+                .iter()
+                .any(|p| b.get(..p.len()).is_some_and(|h| h.eq_ignore_ascii_case(p)));
+            match tok.find(['?', '#']) {
+                _ if absolute => clean_or_cut(tok, strip_query),
+                Some(i) if strip_query && tok.starts_with('/') => tok[..i].to_owned(),
+                _ => tok.to_owned(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// The name a transaction would give: span v2 names a segment from a URL only by its method
 /// (`GET`) or kind (`Pageload`) and an HTTP client span only by its host.
 fn display_name(op: &str, is_segment: bool, name: String, attrs: &Map<String, Value>) -> String {
@@ -309,9 +349,9 @@ fn display_name(op: &str, is_segment: bool, name: String, attrs: &Map<String, Va
 
 /// The name without values: SQL literals become `%s` (lists collapse to one), ids in URL
 /// paths become `*`. Other names group as they are.
-pub fn describe(op: &str, name: &str) -> String {
+pub fn describe(op: &str, name: &str, quoted_ids: bool) -> String {
     if op.starts_with("db") {
-        scrub_sql(name)
+        scrub_sql(name, quoted_ids)
     } else if op.starts_with("http.") || op.starts_with("resource.") {
         name.split('/')
             .map(|seg| if id_like(seg) { "*" } else { seg })
@@ -331,41 +371,53 @@ fn id_like(seg: &str) -> bool {
                 && seg.bytes().any(|b| b.is_ascii_digit())))
 }
 
-fn scrub_sql(sql: &str) -> String {
+/// Databases where `"…"` is an identifier; elsewhere (MySQL, unknown) it may be a string.
+const QUOTED_IDS: &[&str] = &[
+    "postgresql",
+    "sqlite",
+    "oracle",
+    "mssql",
+    "microsoft.sql_server",
+];
+
+/// Literals become `%s`: quoted strings (doubled quotes and backslashes escape, so MySQL's `\'`
+/// cannot end one early), dollar-quoted strings and numbers. An unterminated literal runs to the
+/// end: when unsure, more is hidden, not less.
+fn scrub_sql(sql: &str, quoted_ids: bool) -> String {
+    let b = sql.as_bytes();
     let mut out = String::with_capacity(sql.len());
-    let mut chars = sql.chars().peekable();
-    let mut prev = ' ';
-    while let Some(c) = chars.next() {
-        if c == '\'' {
-            // A string literal; `''` inside it is an escaped quote.
-            while let Some(c) = chars.next() {
-                if c == '\'' {
-                    if chars.peek() == Some(&'\'') {
-                        chars.next();
-                    } else {
-                        break;
-                    }
-                }
+    let mut i = 0;
+    let mut prev = b' ';
+    while i < b.len() {
+        let c = b[i];
+        let ident = prev.is_ascii_alphanumeric() || prev == b'_';
+        let literal = match c {
+            b'\'' => Some(quoted(b, i)),
+            b'"' if !quoted_ids => Some(quoted(b, i)),
+            b'$' if !ident => dollar(sql, i),
+            _ => None,
+        };
+        if let Some(end) = literal {
+            out.push_str("%s");
+            (i, prev) = (end, b's');
+        } else if c.is_ascii_digit() && !(ident || prev == b'$') {
+            i += 1;
+            while i < b.len() && (b[i].is_ascii_digit() || b[i] == b'.') {
+                i += 1;
             }
             out.push_str("%s");
-            prev = 's';
-        } else if c.is_ascii_digit() && !(prev.is_alphanumeric() || prev == '_' || prev == '$') {
-            while chars
-                .peek()
-                .is_some_and(|c| c.is_ascii_digit() || *c == '.')
-            {
-                chars.next();
-            }
-            out.push_str("%s");
-            prev = 's';
-        } else if c.is_whitespace() {
+            prev = b's';
+        } else if c.is_ascii_whitespace() {
             if !out.ends_with(' ') {
                 out.push(' ');
             }
-            prev = ' ';
+            (i, prev) = (i + 1, b' ');
         } else {
-            out.push(c);
-            prev = c;
+            let ch = sql[i..].chars().next().unwrap_or(' ');
+            out.push(ch);
+            // A letter outside ASCII is part of an identifier, as `a` is.
+            prev = if ch.is_ascii() { c } else { b'a' };
+            i += ch.len_utf8();
         }
     }
     let mut out = out.trim().to_owned();
@@ -374,6 +426,39 @@ fn scrub_sql(sql: &str) -> String {
         out = out.replace("%s, %s", "%s").replace("%s,%s", "%s");
     }
     out
+}
+
+/// The end of the literal quoted by `b[i]`.
+fn quoted(b: &[u8], i: usize) -> usize {
+    let q = b[i];
+    let mut j = i + 1;
+    while j < b.len() {
+        match b[j] {
+            b'\\' => j += 2,
+            x if x == q && b.get(j + 1) == Some(&q) => j += 2,
+            x if x == q => return j + 1,
+            _ => j += 1,
+        }
+    }
+    b.len()
+}
+
+/// The end of a dollar-quoted literal (`$$…$$`, `$tag$…$tag$`) at `i`; None for `$1`.
+fn dollar(sql: &str, i: usize) -> Option<usize> {
+    let rest = &sql[i + 1..];
+    let tag = &rest[..rest.find('$')?];
+    let valid = tag.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        && !tag.starts_with(|c: char| c.is_ascii_digit());
+    if !valid {
+        return None;
+    }
+    let delim = &sql[i..i + tag.len() + 2];
+    let body = i + delim.len();
+    Some(
+        sql[body..]
+            .find(delim)
+            .map_or(sql.len(), |e| body + e + delim.len()),
+    )
 }
 
 /// Starts the processing task. It ends once every `Queue` clone is gone, after writing the rest.
@@ -606,26 +691,132 @@ mod tests {
     fn sql_and_url_scrubbing() {
         assert_eq!(
             scrub_sql(
-                "select a1, \"t2\".x from t2 where s = 'it''s'  and n >= -3.5 limit $1 offset ?"
+                "select a1, \"t2\".x from t2 where s = 'it''s'  and n >= -3.5 limit $1 offset ?",
+                true
             ),
             "select a1, \"t2\".x from t2 where s = %s and n >= -%s limit $1 offset ?"
         );
         assert_eq!(
-            scrub_sql("INSERT INTO t VALUES (1,2,'x')"),
+            scrub_sql("INSERT INTO t VALUES (1,2,'x')", true),
             "INSERT INTO t VALUES (%s)"
         );
+        // A backslash cannot end a literal early (MySQL), nor a dollar quote hide its body.
+        for (sql, want) in [
+            (
+                r"WHERE s = 'it\'s anna@x.com' AND t = 1",
+                "WHERE s = %s AND t = %s",
+            ),
+            (
+                "SELECT $$anna@x.com$$, $t$it's$t$ FROM u",
+                "SELECT %s FROM u",
+            ),
+            (
+                "SELECT a$1 FROM u WHERE id = $1",
+                "SELECT a$1 FROM u WHERE id = $1",
+            ),
+            ("WHERE note = 'never closed anna@x.com", "WHERE note = %s"),
+            ("WHERE é1 = 2", "WHERE é1 = %s"),
+        ] {
+            assert_eq!(scrub_sql(sql, true), want, "{sql}");
+        }
+        // `"…"` is a string where the database is MySQL or unknown.
         assert_eq!(
-            describe("resource.script", "/assets/index-762NNmpL.js"),
+            scrub_sql(r#"SELECT * FROM u WHERE mail = "anna@x.com""#, false),
+            "SELECT * FROM u WHERE mail = %s"
+        );
+        assert_eq!(
+            describe("resource.script", "/assets/index-762NNmpL.js", false),
             "/assets/index-762NNmpL.js"
         );
         assert_eq!(
             describe(
                 "http.client",
-                "GET https://api.example.com/v2/users/42/orders/deadbeef01"
+                "GET https://api.example.com/v2/users/42/orders/deadbeef01",
+                false
             ),
             "GET https://api.example.com/v2/users/*/orders/*"
         );
-        assert_eq!(describe("ui.load", "Load 42"), "Load 42");
+        assert_eq!(describe("ui.load", "Load 42", false), "Load 42");
+    }
+
+    #[test]
+    fn statements_urls_and_times_follow_the_privacy_rules() {
+        let span = |attrs: Value, op: &str, name: &str, start: f64| {
+            json!({ "version": 2, "items": [{
+                "span_id": "aaaabbbbccccdddd", "trace_id": "0123456789abcdef0123456789abcdef",
+                "name": name, "start_timestamp": start, "end_timestamp": start + 0.01,
+                "attributes": attrs.as_object().unwrap().clone().into_iter()
+                    .chain([("sentry.op".to_owned(), json!(op))]).collect::<Map<_, _>>()
+            }]})
+            .to_string()
+        };
+        let now = ctx(false).received_at.timestamp() as f64;
+        let attrs = json!({
+            "db.system.name": "mysql",
+            "db.statement": "SELECT * FROM u WHERE mail = 'anna@example.com'",
+            "DB.Query.Text": "SELECT * FROM u WHERE mail = \"anna@example.com\"",
+            "db.query.parameter.0": "anna@example.com",
+            "url.query": "token=s3cret",
+            "url.fragment": "access_token=s3cret",
+            "http.target": "/cart?token=s3cret",
+            "url": "/cart#token=s3cret"
+        });
+        let s = &parse(
+            1,
+            span(attrs.clone(), "function", "load", now).as_bytes(),
+            &ctx(false),
+        )
+        .unwrap()[0];
+        let stored = s.attributes.to_string();
+        for secret in ["anna", "s3cret"] {
+            assert!(!stored.contains(secret), "{secret} in {stored}");
+        }
+        assert_eq!(
+            s.attributes["db.statement"],
+            "SELECT * FROM u WHERE mail = %s"
+        );
+        assert_eq!(s.attributes["http.target"], "/cart");
+        // identified keeps the statement; query strings follow KEEP_QUERY_STRINGS, not the level.
+        let s = &parse(
+            1,
+            span(attrs, "function", "load", now).as_bytes(),
+            &ctx(true),
+        )
+        .unwrap()[0];
+        assert!(
+            s.attributes["db.statement"]
+                .as_str()
+                .unwrap()
+                .contains("anna")
+        );
+        assert!(s.attributes.get("url.query").is_none());
+        // Names: no credentials, query or fragment in URLs; CSS selectors keep their `#`.
+        let name = |op: &str, n: &str| {
+            parse(1, span(json!({}), op, n, now).as_bytes(), &ctx(false)).unwrap()[0]
+                .name
+                .clone()
+        };
+        assert_eq!(
+            name(
+                "http.client",
+                "GET https://bob:pw@api.example.com/a?token=s3cret#x"
+            ),
+            "GET https://api.example.com/a"
+        );
+        assert_eq!(name("resource.script", "/app.js?v=3#x"), "/app.js");
+        assert_eq!(
+            name("ui.interaction.click", "body > button#slow"),
+            "body > button#slow"
+        );
+        // A start far from the receive time is dropped.
+        for off in [-31.0 * 86_400.0, 2.0 * 86_400.0, -1e13] {
+            let items = parse(
+                1,
+                span(json!({}), "x", "x", now + off).as_bytes(),
+                &ctx(false),
+            );
+            assert_eq!(items, Some(vec![]), "{off}");
+        }
     }
 
     #[test]
@@ -753,11 +944,11 @@ mod tests {
         assert_eq!(s[0].measurements, Some(json!({ "inp": 320.0 })));
         // Without ids or a start time a span is dropped, the rest of the item stays.
         let items = json!({ "version": 2, "items": [
-            { "span_id": "short", "trace_id": "0123456789abcdef0123456789abcdef", "start_timestamp": 1.0 },
-            { "span_id": "aaaabbbbccccdddd", "trace_id": "nope", "start_timestamp": 1.0 },
+            { "span_id": "short", "trace_id": "0123456789abcdef0123456789abcdef", "start_timestamp": 1797932196.0 },
+            { "span_id": "aaaabbbbccccdddd", "trace_id": "nope", "start_timestamp": 1797932196.0 },
             { "span_id": "aaaabbbbccccdddd", "trace_id": "0123456789abcdef0123456789abcdef" },
             { "span_id": "aaaabbbbccccdddd", "trace_id": "0123456789abcdef0123456789abcdef",
-              "start_timestamp": 2.0, "end_timestamp": 1.0, "status": "error",
+              "start_timestamp": 1797932197.0, "end_timestamp": 1797932196.0, "status": "error",
               "attributes": { "sentry.status.message": { "value": "Card declined!", "type": "string" } } }
         ]});
         let s = parse(1, items.to_string().as_bytes(), &ctx(false)).unwrap();

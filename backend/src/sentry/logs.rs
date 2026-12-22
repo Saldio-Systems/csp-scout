@@ -166,6 +166,15 @@ pub(super) fn attributes(project_id: i64, raw: &Value, ctx: &Ctx) -> Map<String,
         if !(1..=128).contains(&key.len()) || never(&lower) {
             continue;
         }
+        // A URL's query and fragment also come on their own, and relative URLs in `http.target`.
+        let query = matches!(
+            lower.as_str(),
+            "url.query" | "http.query" | "url.fragment" | "http.fragment"
+        );
+        if query && ctx.strip_query {
+            continue;
+        }
+        let relative = ctx.strip_query && matches!(lower.as_str(), "http.target" | "url");
         let v = match a {
             Value::Object(typed) if typed.contains_key("value") => &typed["value"],
             v => v,
@@ -184,7 +193,10 @@ pub(super) fn attributes(project_id: i64, raw: &Value, ctx: &Ctx) -> Map<String,
                 Some(truncate(&Value::Array(items).to_string(), MAX_VALUE))
             }
             Value::Object(_) => None,
-            v => text(v, MAX_VALUE).map(clean),
+            v => text(v, MAX_VALUE).map(|s| match s.find(['?', '#']) {
+                Some(i) if relative && s.starts_with('/') => s[..i].to_owned(),
+                _ => clean(s),
+            }),
         };
         let Some(value) = value else { continue };
         if lower.starts_with("user.") && !ctx.identified {
