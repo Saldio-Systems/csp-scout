@@ -275,6 +275,10 @@ Valkey holds only login locks, rate limits and caches, so it needs no backup. Se
 
 Take a backup first. Then pull or build the new images (or set the new tag in Kustomize) and restart. Migrations run automatically on startup and only move forward.
 
+### Ownership rules (migration `0015_ownership_rules.sql`)
+
+Nothing to do. The migration runs on start and only adds the table `ownership`. Nobody is assigned automatically until someone adds rules under *Settings → Ownership*, and existing issues are not assigned afterwards.
+
 ### Escalating issues (migration `0014_issue_escalation.sql`)
 
 Nothing to do. The migration runs on start and only adds to the schema. There are no new environment variables, and existing alert rules, webhooks and API clients keep working.

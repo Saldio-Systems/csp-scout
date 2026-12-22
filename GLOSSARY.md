@@ -78,6 +78,18 @@ _Avoid_: regression (a resolved issue that occurs again), anomaly (unusual volum
 The highest number of events per hour that still counts as normal for one issue, derived from its previous week.
 _Avoid_: forecast, threshold (a fixed limit in an alert rule), baseline
 
+**Assignee**:
+The one user who takes care of an issue, set by a person or by an ownership rule.
+_Avoid_: owner (whom a rule names)
+
+**Ownership rule**:
+A pattern of a project that names the owners of matching issues. The last matching rule decides who becomes the assignee.
+_Avoid_: alert rule (sends messages), assignment rule
+
+**Owner**:
+Whom an ownership rule names. Always stands for a user; a name in a CODEOWNERS file without a user assigns nobody.
+_Avoid_: assignee (whom an issue is assigned to), team
+
 ## Projects and access
 
 **Archived project**:
