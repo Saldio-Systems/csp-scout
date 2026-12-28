@@ -59,6 +59,9 @@ export const ISSUE_ICON: Record<string, string> = {
 /** Every issue type, Reporting API types first (ADR 0025). */
 export const REPORT_TYPES = ['csp', 'integrity', 'coep', 'coop', 'permissions-policy', 'error', 'feedback'] as const
 
+/** The statuses of an issue that still needs work. */
+export const OPEN_STATUSES = ['new', 'investigating', 'regressed', 'escalating'] as const
+
 /** Error and feedback issues come from Sentry events; every other type from reports. */
 export const isSentry = (type: string) => type === 'error' || type === 'feedback'
 

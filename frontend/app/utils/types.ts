@@ -36,6 +36,8 @@ export interface Kpi {
   reports: number; enforce: number; blocked_hosts: number; document_hosts: number; reporters: number
   issues: number; new_hosts: number; noise: number; total_with_noise: number
 }
+/** Per-kind counts next to the reports. */
+export interface EventCounts { errors: number; feedback: number; logs: number; spans: number; sessions: number }
 export interface Series { name: string; data: number[] }
 export interface Anomaly { t: string; value: number; baseline: number }
 export interface TimeSeries {

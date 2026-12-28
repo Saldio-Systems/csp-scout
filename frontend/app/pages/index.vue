@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { Kpi, PoliciesResponse, TimeSeries } from '~/utils/types'
+import type { EventCounts, Kpi, PoliciesResponse, TimeSeries } from '~/utils/types'
 
 useHead({ title: `${t('nav.dashboard')} · CSPScout` })
 const { body, state, window } = useScope()
@@ -9,6 +9,22 @@ const series = ref<{ data?: TimeSeries }>()
 const { data: kpis, error, loading } = usePanel(() => api<{ current: Kpi; previous: Kpi }>('/api/query/kpis', { body: body.value }))
 const cur = computed(() => kpis.value?.current)
 const prev = computed(() => kpis.value?.previous)
+// Errors, feedback, logs, spans and sessions. No `live`, so the backend caches; they ignore the filter.
+const { data: events, error: eventsError, loading: eventsLoading } = usePanel(() => {
+  const { project, from, to } = body.value
+  return api<{ current: EventCounts; previous: EventCounts }>('/api/query/events', { body: { project, from, to } })
+})
+const issuesOf = (type: string) => {
+  const to = link('/issues')
+  return { ...to, query: { ...to.query, type } }
+}
+const kinds = computed(() => ([
+  { key: 'errors', icon: 'i-lucide-bug', to: issuesOf('error'), badWhenUp: true },
+  { key: 'feedback', icon: 'i-lucide-message-square-text', to: issuesOf('feedback') },
+  { key: 'logs', icon: 'i-lucide-logs', to: link('/logs') },
+  { key: 'spans', icon: 'i-lucide-waypoints', to: link('/spans') },
+  { key: 'sessions', icon: 'i-lucide-monitor-smartphone', to: link('/releases') },
+] as const))
 // Once per project, not per live tick: a site with per-response nonces has many stored policies.
 const policies = ref<PoliciesResponse>()
 watch(() => state.value.project, async (p) => {
@@ -19,8 +35,10 @@ watch(() => state.value.project, async (p) => {
 const markers = computed(() => (policies.value?.items ?? [])
   .filter((p) => { const ms = Date.parse(p.first_seen); return ms >= Date.parse(window.value.from) && ms < Date.parse(window.value.to) })
   .map((p) => ({ t: p.first_seen, label: t('policies.marker') })))
-// Empty project: no report at all in the range, noise included, and nothing in the previous range.
-const empty = computed(() => cur.value && prev.value && !cur.value.total_with_noise && !prev.value.total_with_noise)
+// Empty project: nothing of any kind in the range, noise included, and nothing in the previous one.
+const none = (c: EventCounts) => Object.values(c).every((n) => !n)
+const empty = computed(() => cur.value && prev.value && !cur.value.total_with_noise && !prev.value.total_with_noise
+  && events.value && none(events.value.current) && none(events.value.previous))
 </script>
 
 <template>
@@ -34,9 +52,20 @@ const empty = computed(() => cur.value && prev.value && !cur.value.total_with_no
     </template>
 
     <template #body>
-      <UAlert v-if="error" color="error" variant="subtle" icon="i-lucide-circle-alert" :title="error" />
+      <UAlert v-if="error || eventsError" color="error" variant="subtle" icon="i-lucide-circle-alert" :title="error || eventsError" />
       <EmptyIntegration v-else-if="empty" />
       <div v-else class="space-y-4">
+        <div class="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+          <KpiCard :label="t('dashboard.reports')" icon="i-lucide-shield-alert" :value="cur?.reports" :previous="prev?.reports" bad-when-up :loading="loading" :to="link('/explorer')" />
+          <KpiCard
+            v-for="k in kinds" :key="k.key" :label="t(`dashboard.${k.key}`)" :icon="k.icon" :value="events?.current[k.key]" :previous="events?.previous[k.key]"
+            :bad-when-up="'badWhenUp' in k" :loading="eventsLoading" :sub="filtered ? t('dashboard.projectWide') : undefined" :to="k.to"
+          />
+        </div>
+
+        <LatestIssuesPanel />
+
+        <h2 class="pt-2 text-sm font-semibold text-highlighted">{{ t('dashboard.cspSection') }}</h2>
         <div class="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
           <KpiCard
             :label="t('dashboard.reports')" icon="i-lucide-activity" :value="cur?.reports" :previous="prev?.reports" bad-when-up :loading="loading"
