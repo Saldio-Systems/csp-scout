@@ -15,7 +15,7 @@ const route = useRoute()
 const router = useRouter()
 
 const TABS = [
-  { value: 'open', label: t('issues.open'), statuses: ['new', 'investigating', 'regressed', 'escalating'] },
+  { value: 'open', label: t('issues.open'), statuses: OPEN_STATUSES },
   { value: 'new', label: t('status.new'), statuses: ['new'] },
   { value: 'investigating', label: t('status.investigating'), statuses: ['investigating'] },
   { value: 'regressed', label: t('status.regressed'), statuses: ['regressed'] },
@@ -31,7 +31,10 @@ const tab = computed({
 const sort = ref<'last_seen' | 'first_seen' | 'count' | 'risk'>('last_seen')
 const q = ref('')
 const hideNoise = ref(true)
-const reportType = ref<ReportType | 'all'>('all')
+const reportType = computed({
+  get: (): ReportType | 'all' => REPORT_TYPES.find((v) => v === route.query.type) ?? 'all',
+  set: (v) => router.replace({ query: { ...route.query, type: v === 'all' ? undefined : v } }),
+})
 const level = ref<Level | 'all'>('all')
 const risk = ref<Risk | 'all'>('all')
 const onlyMine = ref(false)

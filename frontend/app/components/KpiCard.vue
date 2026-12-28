@@ -1,4 +1,7 @@
 <script setup lang="ts">
+// Imported: `resolveComponent` in the template finds nothing and renders a dead <nuxtlink>.
+import { NuxtLink } from '#components'
+
 const props = defineProps<{
   label: string; value?: number; previous?: number; hint?: string; icon: string
   /** More is bad (violations) or neutral (e.g. pages). */
@@ -19,7 +22,7 @@ const sparkPath = computed(() => {
 </script>
 
 <template>
-  <component :is="to ? resolveComponent('NuxtLink') : 'div'" :to="to" class="group relative flex flex-col gap-1 overflow-hidden rounded-lg border border-default bg-default p-4 transition-colors" :class="to && 'hover:border-accented'">
+  <component :is="to ? NuxtLink : 'div'" :to="to" class="group relative flex flex-col gap-1 overflow-hidden rounded-lg border border-default bg-default p-4 transition-colors" :class="to && 'hover:border-accented'">
     <div class="flex items-center gap-2 text-sm text-muted">
       <UIcon :name="icon" class="size-4" />
       <span class="truncate">{{ label }}</span>

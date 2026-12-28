@@ -188,6 +188,7 @@ pub fn routes() -> axum::Router<AppState> {
             axum::routing::delete(service_accounts::revoke_token),
         )
         .route("/api/query/kpis", post(query::kpis))
+        .route("/api/query/events", post(query::events))
         .route("/api/query/timeseries", post(query::timeseries))
         .route("/api/query/topn", post(query::topn))
         .route("/api/query/new", post(query::new_values))
