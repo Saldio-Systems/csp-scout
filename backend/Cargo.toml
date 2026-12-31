@@ -1,6 +1,6 @@
 [package]
 name = "cspscout"
-version = "0.5.2"
+version = "0.6.0"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
@@ -38,7 +38,7 @@ zxcvbn = "3"
 
 # musl's allocator serializes threads; the static release binaries use mimalloc instead.
 [target.'cfg(target_env = "musl")'.dependencies]
-mimalloc = "0.1.52"
+mimalloc = "3.7.3"
 
 [profile.release]
 lto = "thin"

@@ -53,7 +53,7 @@ pub struct Release {
 
 /// 1 − part / whole, None without a whole.
 fn free(part: i64, whole: i64) -> Option<f64> {
-    (whole > 0).then(|| 1.0 - part as f64 / whole as f64)
+    (whole > 0).then_some(1.0 - part as f64 / whole as f64)
 }
 
 pub async fn list(
@@ -108,7 +108,7 @@ pub async fn list(
     let started: i64 = releases.iter().map(|r| r.sessions).sum();
     let crashes: i64 = releases.iter().map(|r| r.crashes).sum();
     for r in &mut releases {
-        r.adoption = (started > 0).then(|| r.sessions as f64 / started as f64);
+        r.adoption = (started > 0).then_some(r.sessions as f64 / started as f64);
     }
 
     // Users per release and in total: one PFCOUNT per group of sketches, in one round trip.

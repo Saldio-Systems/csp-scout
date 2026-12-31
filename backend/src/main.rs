@@ -4848,6 +4848,93 @@ mod tests {
         );
     }
 
+    /// The dashboard's counts per event kind: everything that is not a CSP report.
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL and Valkey"]
+    async fn dashboard_events_end_to_end() {
+        let (db, valkey) = deps().await;
+        let (project, key) = new_project(&db).await;
+        let (other, other_key) = new_project(&db).await;
+        let (st, _rx) = state(db.clone(), valkey.clone());
+        let addr = spawn(st).await;
+        let (viewer, pw) = new_user(&db, "viewer", false).await;
+        let cookie = login(addr, &viewer, &pw).await.cookie();
+        let now = chrono::Utc::now();
+        let secs = now.timestamp();
+        let post = |project: i64, key: &str, ty: &str, item: Value| {
+            let path = format!("/api/{project}/envelope/?sentry_key={key}");
+            let body = format!("{{}}\n{}\n{item}\n", json!({ "type": ty }));
+            async move {
+                let r = send(addr, "POST", &path, &[], body.as_bytes()).await;
+                assert_eq!(r.status, 200, "{}", r.body);
+            }
+        };
+        let error = |id: &str| {
+            json!({ "event_id": id.repeat(32), "timestamp": secs,
+                    "exception": { "values": [{ "type": "AxiosError", "value": "403" }] } })
+        };
+        let trace = "a".repeat(32);
+        post(project, &key, "event", error("1")).await;
+        post(project, &key, "event", error("2")).await;
+        post(other, &other_key, "event", error("3")).await;
+        post(
+            project,
+            &key,
+            "log",
+            json!({ "items": [{ "timestamp": secs, "trace_id": trace,
+            "level": "info", "body": "hello" }] }),
+        )
+        .await;
+        post(project, &key, "transaction", json!({ "event_id": "4".repeat(32),
+            "transaction": "GET /", "start_timestamp": secs - 1, "timestamp": secs,
+            "contexts": { "trace": { "trace_id": trace, "span_id": "b".repeat(16), "op": "pageload" } } }))
+        .await;
+        post(
+            project,
+            &key,
+            "session",
+            json!({ "sid": "c".repeat(32), "init": true,
+            "started": now.to_rfc3339(), "status": "ok", "attrs": { "release": "web@1" } }),
+        )
+        .await;
+        let feedback: &[u8] = include_bytes!("../tests/fixtures/sentry-browser-feedback.envelope");
+        let path = format!("/api/{project}/envelope/?sentry_key={key}");
+        assert_eq!(send(addr, "POST", &path, &[], feedback).await.status, 200);
+
+        // Two errors and the feedback are stored as events.
+        let sql = "SELECT count(*) FROM events WHERE project_id = $1";
+        assert_eq!(wait_for(&db, sql, project, 3).await, 3);
+        assert_eq!(wait_for(&db, sql, other, 1).await, 1);
+        let sql = "SELECT COALESCE(sum(log_count), 0)::bigint FROM log_rollup_minute WHERE project_id = $1";
+        assert_eq!(wait_for(&db, sql, project, 1).await, 1);
+        let sql = "SELECT count(*) FROM spans WHERE project_id = $1";
+        assert_eq!(wait_for(&db, sql, project, 1).await, 1);
+        let sql = "SELECT COALESCE(sum(sessions), 0)::bigint FROM session_rollup_hour WHERE project_id = $1";
+        assert_eq!(wait_for(&db, sql, project, 1).await, 1);
+
+        let counts = |project: i64, from: i64, to: i64| {
+            let cookie = cookie.clone();
+            let body = json!({ "project": project, "from": now + chrono::TimeDelta::minutes(from),
+                               "to": now + chrono::TimeDelta::minutes(to) });
+            async move { api(addr, "POST", "/api/query/events", &cookie, body).await }
+        };
+        let all = json!({ "errors": 2, "feedback": 1, "logs": 1, "spans": 1, "sessions": 1 });
+        let none = json!({ "errors": 0, "feedback": 0, "logs": 0, "spans": 0, "sessions": 0 });
+
+        let r = counts(project, -60, 1).await;
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert_eq!(r.json(), json!({ "current": all, "previous": none }));
+        // A later range: the same events are now in the previous one, and counted once.
+        let r = counts(project, 120, 300).await;
+        assert_eq!(r.json(), json!({ "current": none, "previous": all }));
+        let one = json!({ "errors": 1, "feedback": 0, "logs": 0, "spans": 0, "sessions": 0 });
+        assert_eq!(counts(other, -60, 1).await.json()["current"], one);
+
+        assert_eq!(counts(project, 0, -60).await.status, 400);
+        let r = send(addr, "POST", "/api/query/events", &[], b"").await;
+        assert_eq!(r.status, 401);
+    }
+
     /// Release health and user feedback (#20): the captured browser session updates (application
     /// mode), a server aggregate (request mode) and a widget feedback with its screenshot go
     /// through the envelope endpoint; the releases API returns the hand-computed rates
