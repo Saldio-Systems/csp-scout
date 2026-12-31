@@ -708,6 +708,70 @@ pub async fn kpis(
     .await
 }
 
+// --- Event counts ---------------------------------------------------------------------
+
+/// What the dashboard counts next to the reports (`Kpi`). The report filter does not apply.
+#[derive(Serialize, sqlx::FromRow)]
+pub struct EventCounts {
+    errors: i64,
+    feedback: i64,
+    logs: i64,
+    spans: i64,
+    sessions: i64,
+}
+
+/// Logs and sessions come from rollups, so the bucket the range starts in counts, as on the
+/// releases page. A range that is followed by another (`closed`) leaves its last bucket to it.
+// shortcut: spans are counted row by row, add a rollup when this is slow for large projects.
+async fn event_counts(s: &AppState, scope: &Scope, closed: bool) -> ApiResult<EventCounts> {
+    let until = |step| {
+        if closed {
+            floor(scope.to, step)
+        } else {
+            scope.to
+        }
+    };
+    Ok(sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE i.report_type = 'error') AS errors,
+           count(*) FILTER (WHERE i.report_type = 'feedback') AS feedback,
+           (SELECT COALESCE(sum(log_count), 0)::bigint FROM log_rollup_minute
+            WHERE project_id = $1 AND bucket >= $4 AND bucket < $5) AS logs,
+           (SELECT count(*) FROM spans
+            WHERE project_id = $1 AND start_at >= $2 AND start_at < $3) AS spans,
+           (SELECT COALESCE(sum(sessions), 0)::bigint FROM session_rollup_hour
+            WHERE project_id = $1 AND status = 'started' AND bucket >= $6 AND bucket < $7) AS sessions
+         FROM events e JOIN issues i ON i.id = e.issue_id
+         WHERE e.project_id = $1 AND e.received_at >= $2 AND e.received_at < $3",
+    )
+    .bind(scope.project)
+    .bind(scope.from)
+    .bind(scope.to)
+    .bind(floor(scope.from, 60))
+    .bind(until(60))
+    .bind(floor(scope.from, 3600))
+    .bind(until(3600))
+    .fetch_one(&s.db)
+    .await?)
+}
+
+pub async fn events(
+    State(s): State<AppState>,
+    _auth: Auth,
+    Json(body): Json<Value>,
+) -> ApiResult<Json<Value>> {
+    let st = &s;
+    cached(st, "events", body, |scope: Scope| async move {
+        scope.check()?;
+        let prev = scope.previous();
+        let (current, previous) = tokio::try_join!(
+            event_counts(st, &scope, false),
+            event_counts(st, &prev, true)
+        )?;
+        Ok(json!({ "current": current, "previous": previous }))
+    })
+    .await
+}
+
 // --- Time series --------------------------------------------------------------------
 
 #[derive(Deserialize)]
