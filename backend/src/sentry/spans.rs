@@ -411,6 +411,8 @@ pub enum Dialect {
     /// Standard SQL: `"…"` is an identifier and `\` an ordinary character (except in PostgreSQL's
     /// `E'…'`).
     Standard,
+    /// SQL Server and SQLite: standard, and `[…]` is an identifier rather than an array.
+    Brackets,
     /// MySQL, MariaDB or not known: `"…"` is a string and `\` may escape. `'C:\'` ends at its
     /// quote in standard SQL but not in MySQL, so a `\` before a quote hides the rest.
     Backslash,
@@ -419,14 +421,16 @@ pub enum Dialect {
 impl Dialect {
     pub fn of(system: &str) -> Self {
         match system {
-            "postgresql" | "sqlite" | "oracle" | "mssql" | "microsoft.sql_server" => Self::Standard,
+            "postgresql" | "oracle" => Self::Standard,
+            "sqlite" | "mssql" | "microsoft.sql_server" => Self::Brackets,
             _ => Self::Backslash,
         }
     }
 }
 
-/// Literals become `%s`: quoted strings, dollar-quoted strings and numbers. An unterminated or
-/// ambiguous literal runs to the end: when unsure, more is hidden, not less.
+/// Literals become `%s`: quoted strings, dollar-quoted strings and numbers. Comments are dropped
+/// and quoted identifiers kept whole, so a quote inside either cannot pair with a literal's quote.
+/// An unterminated or ambiguous part runs to the end: when unsure, more is hidden, not less.
 fn scrub_sql(sql: &str, dialect: Dialect) -> String {
     let b = sql.as_bytes();
     let mut out = String::with_capacity(sql.len());
@@ -434,9 +438,52 @@ fn scrub_sql(sql: &str, dialect: Dialect) -> String {
     let mut prev = b' ';
     while i < b.len() {
         let c = b[i];
+        let comment = match &b[i..] {
+            [b'-', b'-', next, ..]
+                if dialect == Dialect::Backslash && !next.is_ascii_whitespace() =>
+            {
+                Some(b.len())
+            }
+            // A comment in MySQL, an operator or a temporary table elsewhere: not known which.
+            [b'#', ..] if dialect == Dialect::Backslash => Some(b.len()),
+            [b'-', b'-', ..] => Some(
+                b[i..]
+                    .iter()
+                    .position(|c| matches!(c, b'\n' | b'\r'))
+                    .map_or(b.len(), |n| i + n),
+            ),
+            [b'/', b'*', ..] => Some(block_comment(sql, i)),
+            _ => None,
+        };
+        if let Some(end) = comment {
+            if !out.ends_with(' ') {
+                out.push(' ');
+            }
+            (i, prev) = (end, b' ');
+            continue;
+        }
+        let close = match c {
+            b'"' if dialect != Dialect::Backslash => Some(b'"'),
+            b'`' => Some(b'`'),
+            b'[' if dialect == Dialect::Brackets => Some(b']'),
+            _ => None,
+        };
+        if let Some(close) = close {
+            match identifier(b, i, close) {
+                Some(end) => {
+                    out.push_str(&sql[i..end]);
+                    (i, prev) = (end, close);
+                }
+                None => {
+                    out.push_str("%s");
+                    i = b.len();
+                }
+            }
+            continue;
+        }
         let ident = prev.is_ascii_alphanumeric() || prev == b'_';
         // PostgreSQL's `E'…'` escapes with backslashes.
-        let e_string = dialect == Dialect::Standard
+        let e_string = dialect != Dialect::Backslash
             && matches!(prev, b'E' | b'e')
             && !out[..out.len() - 1]
                 .bytes()
@@ -449,7 +496,7 @@ fn scrub_sql(sql: &str, dialect: Dialect) -> String {
         };
         let literal = match c {
             b'\'' => Some(quoted(b, i, escapes)),
-            b'"' if dialect != Dialect::Standard => Some(quoted(b, i, escapes)),
+            b'"' if dialect == Dialect::Backslash => Some(quoted(b, i, escapes)),
             b'$' if !ident => dollar(sql, i),
             _ => None,
         };
@@ -458,7 +505,12 @@ fn scrub_sql(sql: &str, dialect: Dialect) -> String {
             (i, prev) = (end, b's');
         } else if c.is_ascii_digit() && !(ident || prev == b'$') {
             i += 1;
-            while i < b.len() && (b[i].is_ascii_digit() || b[i] == b'.') {
+            // The whole token: `1.5e-3`, and `0x616e…`, which spells text in hex.
+            while i < b.len()
+                && (b[i].is_ascii_alphanumeric()
+                    || matches!(b[i], b'.' | b'_')
+                    || (matches!(b[i], b'+' | b'-') && matches!(b[i - 1], b'e' | b'E')))
+            {
                 i += 1;
             }
             out.push_str("%s");
@@ -482,6 +534,29 @@ fn scrub_sql(sql: &str, dialect: Dialect) -> String {
         out = out.replace("%s, %s", "%s").replace("%s,%s", "%s");
     }
     out
+}
+
+/// The end of the `/* … */` comment at `i`. One with a `/*` inside runs to the end: only some
+/// databases nest them.
+fn block_comment(sql: &str, i: usize) -> usize {
+    let body = &sql[i + 2..];
+    match body.find("*/") {
+        Some(n) if !body[..n].contains("/*") => i + n + 4,
+        _ => sql.len(),
+    }
+}
+
+/// The end of the identifier quoted by `b[i]` and `close` (doubled inside); None when unterminated.
+fn identifier(b: &[u8], i: usize, close: u8) -> Option<usize> {
+    let mut j = i + 1;
+    while j < b.len() {
+        match (b[j] == close, b.get(j + 1) == Some(&close)) {
+            (true, true) => j += 2,
+            (true, false) => return Some(j + 1),
+            _ => j += 1,
+        }
+    }
+    None
 }
 
 /// The end of the literal quoted by `b[i]`.
@@ -826,6 +901,43 @@ mod tests {
             describe("ui.load", "Load 42", Dialect::Backslash),
             "Load 42"
         );
+    }
+
+    #[test]
+    fn comments_and_identifiers_do_not_expose_literals() {
+        use Dialect::{Backslash, Standard};
+        let mail = "FROM u WHERE mail = 'anna@x.com'";
+        for (head, dialect) in [
+            ("SELECT 1 -- don't\n", Standard),
+            ("SELECT 1 /* don't */ ", Standard),
+            ("SELECT 1 /* a /* b */ don't */ ", Standard),
+            ("SELECT \"it's\" ", Standard),
+            ("SELECT `it's` ", Backslash),
+            ("SELECT [it's] ", Dialect::of("mssql")),
+            ("SELECT 1 # don't\n", Backslash),
+            // Not a comment in MySQL, so the string that opens here must not be skipped.
+            ("SELECT 1 --'a\n' ", Backslash),
+        ] {
+            let sql = format!("{head}{mail}");
+            let out = scrub_sql(&sql, dialect);
+            assert!(!out.contains("anna"), "{sql} {dialect:?} → {out}");
+        }
+        for (sql, want) in [
+            (
+                "SELECT a /* app:web */ FROM t -- by id\nWHERE id = 1",
+                "SELECT a FROM t WHERE id = %s",
+            ),
+            (
+                "SELECT ARRAY['anna'], \"it's\" FROM t",
+                "SELECT ARRAY[%s], \"it's\" FROM t",
+            ),
+            (
+                "WHERE m = 0x616e6e61 AND n = 1.5e-3",
+                "WHERE m = %s AND n = %s",
+            ),
+        ] {
+            assert_eq!(scrub_sql(sql, Standard), want, "{sql}");
+        }
     }
 
     #[test]
