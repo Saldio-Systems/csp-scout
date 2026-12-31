@@ -4333,9 +4333,10 @@ mod tests {
         let all = list(json!({})).await;
         let items = all["items"].as_array().unwrap();
         assert_eq!(items.len(), 9);
-        let times: Vec<&str> = items
+        // Parsed: as text, `….861277Z` sorts before `….861Z`.
+        let times: Vec<chrono::DateTime<chrono::Utc>> = items
             .iter()
-            .map(|i| i["occurred_at"].as_str().unwrap())
+            .map(|i| i["occurred_at"].as_str().unwrap().parse().unwrap())
             .collect();
         assert!(times.windows(2).all(|w| w[0] >= w[1]), "{times:?}");
         let cart = items
